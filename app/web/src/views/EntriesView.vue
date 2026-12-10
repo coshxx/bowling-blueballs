@@ -1,13 +1,31 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue';
+import { computed, ref, watch } from 'vue';
+import { useRoute, useRouter } from 'vue-router';
 import { api } from '../api';
 import EntryCard from '../components/EntryCard.vue';
 import { dateFromFilename, todayYmd } from '../format';
 import { currentGroup, session } from '../session';
 import type { Entry } from '../types';
 
+const PAGE_SIZE = 5;
+
+const route = useRoute();
+const router = useRouter();
+
 const entries = ref<Entry[]>([]);
+const total = ref(0);
 const filter = ref<'all' | 'review'>('all');
+/** Seite steht in der URL, damit „Zurück“ aus der Detailansicht wieder auf derselben Seite landet */
+const page = computed(() => {
+  const n = Number(route.query.seite);
+  return Number.isInteger(n) && n > 1 ? n : 1;
+});
+const pageCount = computed(() => Math.max(1, Math.ceil(total.value / PAGE_SIZE)));
+
+function goTo(p: number) {
+  const { seite: _, ...rest } = route.query;
+  void router.push({ query: p > 1 ? { ...rest, seite: String(p) } : rest });
+}
 const loadError = ref<string | null>(null);
 
 const fileInput = ref<HTMLInputElement | null>(null);
@@ -16,16 +34,31 @@ const uploading = ref(false);
 const uploadMessage = ref<string | null>(null);
 const uploadError = ref<string | null>(null);
 
+let loadSeq = 0;
+
 async function load() {
+  const seq = ++loadSeq;
   if (!currentGroup.value) {
     entries.value = [];
+    total.value = 0;
     return;
   }
   try {
-    entries.value = await api.listEntries(currentGroup.value.id, filter.value === 'review' ? 'review' : undefined);
+    const res = await api.listEntries(currentGroup.value.id, {
+      filter: filter.value === 'review' ? 'review' : undefined,
+      page: page.value,
+      pageSize: PAGE_SIZE,
+    });
+    if (seq !== loadSeq) return; // inzwischen wurde eine andere Seite angefordert
+    entries.value = res.items;
+    total.value = res.total;
     loadError.value = null;
+    // z. B. nach dem Löschen des letzten Eintrags einer Seite
+    if (res.items.length === 0 && page.value > 1) {
+      goTo(Math.max(1, Math.ceil(res.total / PAGE_SIZE)));
+    }
   } catch (e) {
-    loadError.value = (e as Error).message;
+    if (seq === loadSeq) loadError.value = (e as Error).message;
   }
 }
 
@@ -75,7 +108,8 @@ async function upload() {
     uploadMessage.value = 'Hochgeladen. Das Bild wird im Hintergrund verarbeitet – mit F5 aktualisieren.';
     fileInput.value!.value = '';
     playedOn.value = todayYmd();
-    await load();
+    if (page.value > 1) goTo(1);
+    else await load();
   } catch (e) {
     uploadError.value = (e as Error).message;
   } finally {
@@ -83,7 +117,12 @@ async function upload() {
   }
 }
 
-watch([() => session.groupId, filter], load, { immediate: true });
+// Gruppe oder Filter gewechselt: zurück auf Seite 1 (der Seitenwechsel lädt dann neu)
+watch([() => session.groupId, filter], () => {
+  if (page.value > 1) goTo(1);
+  else void load();
+}, { immediate: true });
+watch(page, load);
 </script>
 
 <template>
@@ -129,11 +168,24 @@ watch([() => session.groupId, filter], load, { immediate: true });
     <p v-if="loadError" class="msg-error">Einträge konnten nicht geladen werden: {{ loadError }}</p>
     <p v-else-if="entries.length === 0">{{ filter === 'review' ? 'Nichts zu prüfen.' : 'Noch keine Einträge.' }}</p>
     <EntryCard v-for="entry in entries" :key="entry.id" :entry="entry" @changed="load" />
+
+    <nav v-if="pageCount > 1" class="pager" aria-label="Seiten">
+      <button type="button" class="small outline" :disabled="page <= 1" @click="goTo(page - 1)">« Zurück</button>
+      <span>Seite {{ page }} von {{ pageCount }} · {{ total }} Einträge</span>
+      <button type="button" class="small outline" :disabled="page >= pageCount" @click="goTo(page + 1)">Weiter »</button>
+    </nav>
   </template>
 </template>
 
 <style scoped>
 .filter {
   max-width: 20rem;
+}
+.pager {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-bottom: 2rem;
 }
 </style>

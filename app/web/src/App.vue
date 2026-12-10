@@ -22,8 +22,8 @@ watch(
       return;
     }
     try {
-      const [review, evenings] = await Promise.all([api.listEntries(groupId, 'review'), api.listEvenings(groupId)]);
-      reviewCount.value = review.length;
+      const [review, evenings] = await Promise.all([api.listEntries(groupId, { filter: 'review', pageSize: 1 }), api.listEvenings(groupId)]);
+      reviewCount.value = review.total;
       myOpenCents.value = evenings.reduce((sum, e) => sum + e.myOpenCents, 0);
     } catch {
       // Zähler sind nur ein Hinweis

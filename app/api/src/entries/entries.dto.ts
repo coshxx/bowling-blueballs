@@ -10,6 +10,8 @@ import {
   IsString,
   Length,
   Matches,
+  Max,
+  Min,
   ValidateNested,
 } from 'class-validator';
 
@@ -24,6 +26,19 @@ export class ListEntriesQuery {
   @IsOptional()
   @IsIn(['review'])
   filter?: 'review';
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  page: number = 1;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(50)
+  pageSize: number = 5;
 }
 
 export class ApprovePlayerDto {

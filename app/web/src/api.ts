@@ -4,6 +4,7 @@ import type {
   AdminUser,
   ApprovePlayer,
   Entry,
+  EntryPage,
   Evening,
   EveningSummary,
   Lane,
@@ -69,8 +70,14 @@ export const api = {
   },
   removeAvatar: () => request<MeResponse>('DELETE', '/auth/avatar'),
 
-  listEntries: (groupId: number, filter?: 'review') =>
-    request<Entry[]>('GET', `/groups/${groupId}/entries${filter ? `?filter=${filter}` : ''}`),
+  listEntries: (groupId: number, opts: { filter?: 'review'; page?: number; pageSize?: number } = {}) => {
+    const params = new URLSearchParams();
+    if (opts.filter) params.set('filter', opts.filter);
+    if (opts.page) params.set('page', String(opts.page));
+    if (opts.pageSize) params.set('pageSize', String(opts.pageSize));
+    const qs = params.toString();
+    return request<EntryPage>('GET', `/groups/${groupId}/entries${qs ? `?${qs}` : ''}`);
+  },
   upload: (groupId: number, file: File, playedOn: string) => {
     const body = new FormData();
     body.append('image', file);

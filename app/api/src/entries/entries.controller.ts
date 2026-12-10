@@ -32,7 +32,7 @@ export class EntriesController {
     @Param('groupId', ParseIntPipe) groupId: number,
     @Query() query: ListEntriesQuery,
   ) {
-    return this.entries.list(user, groupId, query.filter);
+    return this.entries.list(user, groupId, query.filter, query.page, query.pageSize);
   }
 
   @Post('groups/:groupId/entries')

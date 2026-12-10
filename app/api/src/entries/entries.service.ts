@@ -99,14 +99,21 @@ export class EntriesService {
     return { entry, access };
   }
 
-  async list(user: SessionUser, groupId: number, filter?: 'review') {
+  async list(user: SessionUser, groupId: number, filter: 'review' | undefined, page: number, pageSize: number) {
     const access = await this.access.member(user, groupId);
-    const entries = await this.prisma.entry.findMany({
-      where: { groupId, ...(filter ? { status: filter } : {}) },
-      include: ENTRY_INCLUDE,
-      orderBy: { createdAt: 'desc' },
-    });
-    return entries.map((e) => this.toDto(e, user, access));
+    const where = { groupId, ...(filter ? { status: filter } : {}) };
+    const [total, entries] = await this.prisma.$transaction([
+      this.prisma.entry.count({ where }),
+      this.prisma.entry.findMany({
+        where,
+        include: ENTRY_INCLUDE,
+        // id als Zweitschlüssel, damit die Seiten bei gleichem Zeitstempel stabil bleiben
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        skip: (page - 1) * pageSize,
+        take: pageSize,
+      }),
+    ]);
+    return { items: entries.map((e) => this.toDto(e, user, access)), total, page, pageSize };
   }
 
   async get(user: SessionUser, id: number) {

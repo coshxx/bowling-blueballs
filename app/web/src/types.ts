@@ -69,6 +69,13 @@ export interface Entry {
   can: { reprocess: boolean; approve: boolean; delete: boolean; unapprove: boolean };
 }
 
+export interface EntryPage {
+  items: Entry[];
+  total: number;
+  page: number;
+  pageSize: number;
+}
+
 export interface Player {
   id: number;
   name: string;
