@@ -44,33 +44,58 @@ function selectYear(value: number | 'gesamt') {
 
 const leaderboard = computed(() => stats.value?.players.filter((p) => p.games >= stats.value!.leaderboardMinGames) ?? []);
 
-/** Farbe folgt dem Spieler: Slot nach Spieler-ID, nicht nach Rang. Mehr als 8 Spieler passen nicht ins Diagramm. */
+/** Farbe folgt dem Spieler: Slot nach Spieler-ID, nicht nach Rang. Mehr als 8 Spieler passen nicht gleichzeitig ins Diagramm. */
 function seriesOf(summary: StatsSummary): Series[] {
-  const byId = [...summary.players].sort((a, b) => a.playerId - b.playerId).slice(0, MAX_SERIES);
+  const byId = [...summary.players].sort((a, b) => a.playerId - b.playerId);
   return byId.map((p, i) => ({
     id: p.playerId,
     name: p.name,
     avatarUrl: p.avatarUrl,
-    slot: i + 1,
+    slot: (i % MAX_SERIES) + 1,
     points: summary.timeline
       .filter((t) => t.averages[p.playerId] !== undefined)
       .map((t) => ({ date: t.date, value: t.averages[p.playerId] })),
   }));
 }
 
-const chartSeries = computed(() => (stats.value ? seriesOf(stats.value) : []));
-const hiddenInChart = computed(() => Math.max(0, (stats.value?.players.length ?? 0) - MAX_SERIES));
+/** Angeklickter Spieler bzw. Team: nur diese Linie im Diagramm. Bleibt beim Jahreswechsel, sofern es ihn dort gibt. */
+const focusPlayer = ref<number | null>(null);
+const focusTeam = ref<number | null>(null);
+
+function togglePlayer(id: number) {
+  focusPlayer.value = focusPlayer.value === id ? null : id;
+}
+function toggleTeam(id: number) {
+  focusTeam.value = focusTeam.value === id ? null : id;
+}
+
+/** Alle Serien, oder nur die angeklickte; ohne Auswahl höchstens MAX_SERIES */
+function visible(all: Series[], focus: number | null) {
+  const one = focus !== null ? all.filter((s) => s.id === focus) : [];
+  return one.length ? { series: one, focused: true } : { series: all.slice(0, MAX_SERIES), focused: false };
+}
+
+const allPlayerSeries = computed(() => (stats.value ? seriesOf(stats.value) : []));
+const playerChart = computed(() => visible(allPlayerSeries.value, focusPlayer.value));
+const chartSeries = computed(() => playerChart.value.series);
+const hiddenInChart = computed(() => (playerChart.value.focused ? 0 : Math.max(0, allPlayerSeries.value.length - MAX_SERIES)));
+/** Tabelle „Verlauf“: immer alle Spieler aus dem Diagramm ohne Auswahl */
+const timelineSeries = computed(() => allPlayerSeries.value.slice(0, MAX_SERIES));
 const dates = computed(() => stats.value?.timeline.map((t) => t.date) ?? []);
 
 const teams = computed(() => stats.value?.teams.players ?? []);
-const teamSeries = computed(() => (stats.value ? seriesOf(stats.value.teams) : []));
-const hiddenTeams = computed(() => Math.max(0, teams.value.length - MAX_SERIES));
+const allTeamSeries = computed(() => (stats.value ? seriesOf(stats.value.teams) : []));
+const teamChart = computed(() => visible(allTeamSeries.value, focusTeam.value));
+const teamSeries = computed(() => teamChart.value.series);
+const hiddenTeams = computed(() => (teamChart.value.focused ? 0 : Math.max(0, teams.value.length - MAX_SERIES)));
 const teamDates = computed(() => stats.value?.teams.timeline.map((t) => t.date) ?? []);
 
 watch(
   () => session.groupId,
   () => {
     stats.value = null;
+    focusPlayer.value = null;
+    focusTeam.value = null;
     void load();
   },
   { immediate: true },
@@ -140,9 +165,17 @@ watch(yearParam, load);
                 </tr>
               </thead>
               <tbody>
-                <tr v-for="p in stats.players" :key="p.playerId">
+                <tr
+                  v-for="p in stats.players"
+                  :key="p.playerId"
+                  class="pickable"
+                  :class="{ picked: focusPlayer === p.playerId }"
+                  @click="togglePlayer(p.playerId)"
+                >
                   <th scope="row">
-                    <span class="with-avatar"><UserAvatar :name="p.name" :url="p.avatarUrl" :size="32" />{{ p.name }}</span>
+                    <button type="button" class="pick" :aria-pressed="focusPlayer === p.playerId" @click.stop="togglePlayer(p.playerId)">
+                      <span class="with-avatar"><UserAvatar :name="p.name" :url="p.avatarUrl" :size="32" />{{ p.name }}</span>
+                    </button>
                   </th>
                   <td>{{ p.games }}</td>
                   <td><strong>{{ formatNumber(p.average) }}</strong></td>
@@ -157,14 +190,19 @@ watch(yearParam, load);
           </div>
           <small class="muted">
             Nur freigegebene, vollständige Spiele. Strikes: Anteil der Frames mit Strike. Spares: Anteil der Frames ohne Strike,
-            die per Spare abgeräumt wurden. Offen: Anteil der Frames ohne Strike oder Spare.
+            die per Spare abgeräumt wurden. Offen: Anteil der Frames ohne Strike oder Spare. Klick auf einen Spieler zeigt nur
+            ihn im Diagramm.
           </small>
         </section>
 
         <section>
           <h3>Verlauf des Schnitts</h3>
           <article>
-            <LineChart :series="chartSeries" :dates="dates" />
+            <p v-if="playerChart.focused" class="focus-note">
+              Nur {{ chartSeries[0].name }}.
+              <button type="button" class="small outline" @click="focusPlayer = null">Alle anzeigen</button>
+            </p>
+            <LineChart :series="chartSeries" :dates="dates" @select="togglePlayer($event)" />
             <small v-if="hiddenInChart" class="muted">
               {{ hiddenInChart }} weitere Spieler sind nur in der Tabelle, das Diagramm zeigt höchstens {{ MAX_SERIES }}.
             </small>
@@ -176,13 +214,13 @@ watch(yearParam, load);
                 <thead>
                   <tr>
                     <th>Spielabend</th>
-                    <th v-for="s in chartSeries" :key="s.id">{{ s.name }}</th>
+                    <th v-for="s in timelineSeries" :key="s.id">{{ s.name }}</th>
                   </tr>
                 </thead>
                 <tbody>
                   <tr v-for="t in stats.timeline" :key="t.date">
                     <th scope="row">{{ formatDate(t.date) }}</th>
-                    <td v-for="s in chartSeries" :key="s.id">
+                    <td v-for="s in timelineSeries" :key="s.id">
                       {{ t.averages[s.id] !== undefined ? formatNumber(t.averages[s.id]) : '–' }}
                     </td>
                   </tr>
@@ -210,9 +248,17 @@ watch(yearParam, load);
               </tr>
             </thead>
             <tbody>
-              <tr v-for="t in teams" :key="t.playerId">
+              <tr
+                v-for="t in teams"
+                :key="t.playerId"
+                class="pickable"
+                :class="{ picked: focusTeam === t.playerId }"
+                @click="toggleTeam(t.playerId)"
+              >
                 <th scope="row">
-                  <span class="with-avatar"><UserAvatar :name="t.name" :url="t.avatarUrl" :size="32" />{{ t.name }}</span>
+                  <button type="button" class="pick" :aria-pressed="focusTeam === t.playerId" @click.stop="toggleTeam(t.playerId)">
+                    <span class="with-avatar"><UserAvatar :name="t.name" :url="t.avatarUrl" :size="32" />{{ t.name }}</span>
+                  </button>
                 </th>
                 <td>{{ t.games }}</td>
                 <td><strong>{{ formatNumber(t.average) }}</strong></td>
@@ -226,7 +272,11 @@ watch(yearParam, load);
           </table>
         </div>
         <article>
-          <LineChart :series="teamSeries" :dates="teamDates" />
+          <p v-if="teamChart.focused" class="focus-note">
+            Nur {{ teamSeries[0].name }}.
+            <button type="button" class="small outline" @click="focusTeam = null">Alle anzeigen</button>
+          </p>
+          <LineChart :series="teamSeries" :dates="teamDates" @select="toggleTeam($event)" />
           <small v-if="hiddenTeams" class="muted">
             {{ hiddenTeams }} weitere Teams sind nur in der Tabelle, das Diagramm zeigt höchstens {{ MAX_SERIES }}.
           </small>
@@ -254,6 +304,29 @@ section {
   max-width: 24rem;
 }
 .leaderboard li {
+  margin-bottom: 0.5rem;
+}
+.pickable {
+  cursor: pointer;
+}
+.pickable:hover > * {
+  background-color: var(--pico-table-row-stripped-background-color);
+}
+.picked > * {
+  background-color: var(--pico-primary-background) !important;
+  color: var(--pico-primary-inverse) !important;
+}
+.pick {
+  all: unset;
+  cursor: pointer;
+}
+.pick:focus-visible {
+  outline: 2px solid var(--pico-primary-focus);
+}
+.focus-note {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
   margin-bottom: 0.5rem;
 }
 </style>

@@ -13,6 +13,8 @@ export interface Series {
 }
 
 const props = defineProps<{ series: Series[]; dates: string[] }>();
+/** Klick auf einen Legendeneintrag */
+const emit = defineEmits<{ select: [id: number] }>();
 
 // Das Diagramm rechnet in echten Pixeln statt in einer herunterskalierten Fläche, damit die Schrift am Handy lesbar bleibt
 const plotEl = ref<HTMLDivElement | null>(null);
@@ -135,9 +137,11 @@ const tooltip = computed(() => {
   <div class="viz-root">
     <ul class="legend" aria-label="Legende">
       <li v-for="s in series" :key="s.id">
-        <svg width="18" height="10" aria-hidden="true"><line x1="1" y1="5" x2="17" y2="5" :class="`stroke-${s.slot}`" /></svg>
-        <UserAvatar :name="s.name" :url="s.avatarUrl" :size="20" />
-        {{ s.name }}
+        <button type="button" class="legend-item" @click="emit('select', s.id)">
+          <svg width="18" height="10" aria-hidden="true"><line x1="1" y1="5" x2="17" y2="5" :class="`stroke-${s.slot}`" /></svg>
+          <UserAvatar :name="s.name" :url="s.avatarUrl" :size="20" />
+          {{ s.name }}
+        </button>
       </li>
     </ul>
     <div ref="plotEl" class="plot">
@@ -269,11 +273,22 @@ const tooltip = computed(() => {
 }
 .legend li {
   list-style: none;
+  margin: 0;
+}
+.legend-item {
+  all: unset;
+  cursor: pointer;
   white-space: nowrap;
   display: flex;
   align-items: center;
   gap: 0.4rem;
-  margin: 0;
+  border-radius: var(--pico-border-radius);
+}
+.legend-item:hover {
+  text-decoration: underline;
+}
+.legend-item:focus-visible {
+  outline: 2px solid var(--pico-primary-focus);
 }
 .legend line,
 .tt-row line {
