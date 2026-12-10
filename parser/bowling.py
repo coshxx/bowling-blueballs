@@ -132,20 +132,28 @@ class Solution(NamedTuple):
     cost: float
 
 
-# Kosten beim Abgleich mit der Lesung: das Modell lässt "-" gern weg, das kostet kaum etwas
+# Kosten beim Abgleich mit der Lesung: das Modell lässt "-" gern weg, das kostet kaum etwas;
+# "/" fehlt seltener, vor allem wenn es nur die Ziffern einer Zeile liefert
 MISSING_DASH = 0.2
+MISSING_SPARE = 0.5
+# Ein gelesenes Zeichen, das das vorige wiederholt, ist oft ein Nachbild der Anzeige ("9 9 -" für "9 -")
+GHOST = 0.3
 EDIT = 1.0
 
 
 @lru_cache(maxsize=None)
-def _align(candidate: str, read: str) -> float:
-    """Editierabstand zwischen den Symbolen eines Kandidaten-Frames und einem Stück der Lesung."""
-    prev = [j * EDIT for j in range(len(read) + 1)]
+def _align(candidate: str, read: str, before: str = "") -> float:
+    """Editierabstand zwischen den Symbolen eines Kandidaten-Frames und einem Stück der Lesung
+    (before = das Zeichen der Lesung direkt vor dem Stück)."""
+    extra = [GHOST if b == (read[j - 1] if j else before) else EDIT for j, b in enumerate(read)]
+    prev = [0.0]
+    for e in extra:
+        prev.append(prev[-1] + e)
     for a in candidate:
-        skip = MISSING_DASH if a == "-" else EDIT
+        skip = MISSING_DASH if a == "-" else MISSING_SPARE if a == "/" else EDIT
         cur = [prev[0] + skip]
         for j, b in enumerate(read, 1):
-            cur.append(min(prev[j] + skip, cur[j - 1] + EDIT, prev[j - 1] + (0 if a == b else EDIT)))
+            cur.append(min(prev[j] + skip, cur[j - 1] + extra[j - 1], prev[j - 1] + (0 if a == b else EDIT)))
         prev = cur
     return prev[-1]
 
@@ -176,35 +184,56 @@ def _frame_score(frames: list[tuple[int, ...]], k: int, i: int) -> tuple[int, bo
     return sum(f) + sum(bonus), len(bonus) == need
 
 
-def solve(symbols: str, shown: list[int]) -> Solution | None:
+def _tenth_complete(frame: list[int]) -> bool:
+    return len(frame) == (3 if sum(frame[:2]) >= 10 else 2)
+
+
+def solve(symbols: str, shown: list[int | None]) -> Solution | None:
     """Rekonstruiert die Frames aus den angezeigten Zwischenständen: unter allen Frame-Folgen,
     die genau zu allen Zwischenständen passen, die mit dem kleinsten Abstand zur gelesenen
-    Wurfzeile. None, wenn keine Folge passt (dann sind die Zwischenstände selbst falsch gelesen)."""
+    Wurfzeile. None, wenn keine Folge passt (dann sind die Zwischenstände selbst falsch gelesen).
+    Höchstens ein Zwischenstand darf None (unbekannt) sein: Dann zählt für diesen Frame und den
+    nächsten nur ihre Summe, und beide gelten als unsicher."""
     read = symbols.replace(" ", "").upper().replace("0", "-")
     n = len(shown)
-    if not 0 < n <= 10:
+    gaps = [k for k, s in enumerate(shown) if s is None]
+    if not 0 < n <= 10 or len(gaps) > 1:
         return None
-    deltas = [s - p for s, p in zip(shown, [0] + shown[:-1])]
+    gap = gaps[0] if gaps else -1
+    known = [0] + shown
+    # Ohne Lücke: Punkte pro Frame. Mit Lücke bei k: Frame k und k+1 nur als Summe (pair),
+    # ist k der letzte Frame, ist er beliebig.
+    deltas = [None if s is None or p is None else s - p for s, p in zip(shown, known[:-1])]
+    pair = known[gap + 2] - known[gap] if 0 <= gap < n - 1 else None
 
-    # Zustand: (Position in der Lesung, Frames mit noch offenem Bonus samt allen danach)
-    State = tuple[int, tuple[tuple[int, ...], ...]]
-    forward: list[dict[State, float]] = [{(0, ()): 0.0}]
+    # Zustand: (Position in der Lesung, Frames mit noch offenem Bonus samt allen danach,
+    # bei einer Lücke die Punkte des zuerst fertigen Frames des Paars als (Frame, Punkte))
+    State = tuple[int, tuple[tuple[int, ...], ...], tuple[int, ...]]
+    forward: list[dict[State, float]] = [{(0, (), ()): 0.0}]
     edges: list[list[tuple[State, tuple[int, ...], State, float]]] = []
     for i in range(n):
         last = i == n - 1
         layer: dict[State, float] = {}
         layer_edges = []
-        for (j, pending), cost in forward[i].items():
+        for (j, pending, held), cost in forward[i].items():
             first = i - len(pending)  # Spielframe-Nummer von pending[0]
             for frame, sym in _frame_options(i, last):
                 seq = list(pending) + [frame]
                 ok = True
                 keep = 0  # ab hier bleiben Frames offen
+                new_held = held
                 for k in range(len(seq)):
                     score, final = _frame_score(seq, k, first + k)
                     if final or last:
-                        if score != deltas[first + k]:
-                            ok = False
+                        idx = first + k
+                        if deltas[idx] is not None:
+                            ok = score == deltas[idx]
+                        elif pair is not None:
+                            if not new_held:
+                                new_held = (idx, score)
+                            elif new_held[0] != idx:
+                                ok = new_held[1] + score == pair
+                        if not ok:
                             break
                         if keep == k:
                             keep = k + 1
@@ -212,11 +241,11 @@ def solve(symbols: str, shown: list[int]) -> Solution | None:
                     continue
                 new_pending = tuple(seq[keep:])
                 for end in range(j, min(len(read), j + len(sym) + 2) + 1):
-                    inc = _align(sym, read[j:end])
+                    inc = _align(sym, read[j:end], read[j - 1] if j else "")
                     if last:
                         inc += (len(read) - end) * EDIT  # übrig gebliebene Lesung
-                    key = (end, new_pending)
-                    layer_edges.append(((j, pending), frame, key, inc))
+                    key = (end, new_pending, new_held)
+                    layer_edges.append(((j, pending, held), frame, key, inc))
                     if cost + inc < layer.get(key, float("inf")):
                         layer[key] = cost + inc
         if not layer:
@@ -240,10 +269,14 @@ def solve(symbols: str, shown: list[int]) -> Solution | None:
 
     # Unter gleich guten Folgen die mit den höheren ersten Würfen (ein Fehlwurf ist beim
     # ersten Wurf seltener als beim zweiten)
-    state: State = (0, ())
+    state: State = (0, (), ())
     frames: list[list[int]] = []
     for i in range(n):
         _, frame, state = max((e for e in optimal[i] if e[0] == state), key=lambda e: e[1])
         frames.append(list(frame))
-    unsure = [i for i in range(n) if len({e[1] for e in optimal[i]}) > 1]
+    unsure = [i for i in range(n) if len({e[1] for e in optimal[i]}) > 1 or (gap >= 0 and i in (gap, gap + 1))]
+    # Ein angefangener 10. Frame kann auch ein weggelassenes "-" sein ("9" statt "9-"); das Spiel
+    # fiele dann als unvollständig aus der Statistik, also immer prüfen lassen
+    if n == 10 and 9 not in unsure and not _tenth_complete(frames[9]):
+        unsure.append(9)
     return Solution(frames, unsure, best)

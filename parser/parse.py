@@ -10,7 +10,7 @@ import urllib.error
 import urllib.request
 from typing import NamedTuple
 
-from bowling import frame_ok, frames_to_symbols, running_scores, solve, split_symbols, symbols_to_rolls
+from bowling import Solution, frame_ok, frames_to_symbols, running_scores, solve, split_symbols, symbols_to_rolls
 
 OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://localhost:11434")
 MODEL = os.environ.get("MODEL", "qwen2.5vl:7b")
@@ -27,6 +27,10 @@ Every player has two lines:
 
 Roll symbols: "X" = strike, "/" = spare, "-" = zero pins, digits = pins knocked down.
 A digit drawn inside a small box (split marker) is just that digit.
+The display may leave faint ghost copies (afterimages) next to the characters, e.g. a dim "8" beside
+a bright "8": read only the bright, sharp characters and ignore dim duplicates.
+One player row may be highlighted with a colored background; it has the same two lines as the others,
+roll symbols above and running totals below.
 "-" is a roll like any other and must not be left out: every frame without a strike has
 exactly two symbols (e.g. "9 -", "- 7", "8 /"), the 10th frame can have three.
 
@@ -120,17 +124,23 @@ def ask_model(image_b64: str, temperature: float, prompt: str = PROMPT, schema: 
         return json.loads(json.load(r)["message"]["content"])
 
 
-def read_names(image_b64: str) -> list[str] | None:
+def read_names(image_b64: str, tries: int = 2) -> list[str] | None:
     """Fragt nur die Spielernamen ab (kurze Antwort, schnell), um die Spielerzahl zu kennen.
-    None, wenn das Modell nichts Brauchbares liefert; dann läuft die Analyse ohne diese Prüfung."""
-    try:
-        raw = ask_model(image_b64, 0.0, NAMES_PROMPT, NAMES_SCHEMA)
-        names = [str(n).strip() for n in raw["names"] if str(n).strip()]
-    except (KeyError, TypeError, AttributeError, json.JSONDecodeError) as e:
-        log(f"  Spielernamen nicht lesbar: {e!r}")
-        return None
-    log(f"  Spieler laut Namensabfrage: {names}")
-    return names if 1 <= len(names) <= 8 else None
+    Das Modell übersieht dabei gelegentlich den letzten Spieler, auch bei temperature 0;
+    deshalb mehrmals fragen und die längste Liste nehmen. None, wenn das Modell nichts
+    Brauchbares liefert; dann läuft die Analyse ohne diese Prüfung."""
+    best: list[str] | None = None
+    for attempt in range(tries):
+        try:
+            raw = ask_model(image_b64, 0.0 if attempt == 0 else 0.3, NAMES_PROMPT, NAMES_SCHEMA)
+            names = [str(n).strip() for n in raw["names"] if str(n).strip()]
+        except (KeyError, TypeError, AttributeError, json.JSONDecodeError) as e:
+            log(f"  Spielernamen nicht lesbar: {e!r}")
+            continue
+        log(f"  Spieler laut Namensabfrage: {names}")
+        if 1 <= len(names) <= 8 and (best is None or len(names) > len(best)):
+            best = names
+    return best
 
 
 class PlayerResult(NamedTuple):
@@ -151,6 +161,81 @@ def pad(values: list, fill=None) -> list:
     return (values + [fill] * 10)[:10]
 
 
+def _plausible(values: list[int | None], forced: int = -1) -> tuple[int, list[int | None]] | None:
+    """Die plausibelste Zwischenstandsfolge zu einer Lesung: pro Wert v selbst oder, falls das
+    Modell eine Geisterziffer mitgelesen hat, v // 10 (hinten, 19 -> 199) bzw. v % 100 (vorne,
+    50 -> 150), je 1 Änderung. Die Stelle forced (und None-Werte) bleibt unbekannt. Plausibel heißt
+    aufsteigend, höchstens 30 pro Frame, höchstens 300. Liefert (Änderungen, Folge) oder None."""
+    # best[(letzter bekannter Wert, Frames seitdem)] = (Änderungen, Folge)
+    best: dict[tuple[int, int], tuple[int, list[int | None]]] = {(0, 0): (0, [])}
+    for i, v in enumerate(values):
+        if v is None or i == forced:
+            options: list[tuple[int | None, int]] = [(None, 0)]
+        else:
+            options = [(v, 0)] + ([(v // 10, 1)] if v >= 10 else []) + ([(v % 100, 1)] if v >= 100 else [])
+        nxt: dict[tuple[int, int], tuple[int, list[int | None]]] = {}
+        for (prev, since), (n, seq) in best.items():
+            for cand, changed in options:
+                if cand is None:
+                    key = (prev, since + 1)
+                elif prev <= cand <= min(prev + 30 * (since + 1), 300):
+                    key = (cand, 0)
+                else:
+                    continue
+                if n + changed < nxt.get(key, (99, []))[0]:
+                    nxt[key] = (n + changed, seq + [cand])
+        if not nxt:
+            return None
+        best = nxt
+    return min(best.values(), key=lambda b: b[0])
+
+
+def repair_totals(values: list[int]) -> list[tuple[int, list[int | None]]]:
+    """Mögliche Korrekturen gelesener Zwischenstände, die zu keiner Frame-Folge passen, als
+    (Kosten, Folge), billigste zuerst: Geisterziffern (siehe _plausible), ein Wert zu viel, ein
+    fehlender oder ein verlesener Wert (der dann unbekannt bleibt, None)."""
+    bases: list[tuple[int, list[int | None]]] = []
+    if len(values) <= 10:
+        bases.append((0, list(values)))
+    if len(values) == 11:
+        bases += [(1, values[:k] + values[k + 1:]) for k in range(11)]
+    if len(values) == 9:
+        bases += [(2, values[:k] + [None] + values[k:]) for k in range(10)]
+    found: dict[tuple[int | None, ...], int] = {}
+    for base_cost, base in bases:
+        forced_options = [-1] if None in base else [-1, *range(len(base))]
+        for forced in forced_options:
+            res = _plausible(base, forced)
+            if res is None:
+                continue
+            cost = base_cost + res[0] + (2 if forced >= 0 else 0)
+            key = tuple(res[1])
+            if key != tuple(values) and cost < found.get(key, 99):
+                found[key] = cost
+    return sorted(((c, list(k)) for k, c in found.items()), key=lambda f: f[0])
+
+
+def score_variants(rolls: str, shown: list[int]) -> list[tuple[int, str, list[int | None], str]]:
+    """Weitere Deutungen einer Lesung, falls deren Zwischenstände zu keiner Frame-Folge passen,
+    als (Kosten, Würfe, Zwischenstände, Erklärung): korrigierte Zwischenstände (repair_totals) und
+    vertauschte Zeilen (das Modell liefert die Zwischenstände als "rolls" und die Wurfziffern
+    als "scores", gern bei der farbig hinterlegten Zeile)."""
+    readings: list[tuple[int, str, list[int], str]] = []
+    lines = _split_line(rolls.split())
+    totals = [v for kind, v in lines if kind == "totals"]
+    # Ohne die Wurfziffern aus "scores" bliebe keine Lesung übrig, nur die Zwischenstände: zu unsicher
+    if len(totals) == 1 and shown and not _is_totals(shown):
+        rest = " ".join(str(v) for kind, v in lines if kind == "rolls")
+        swapped_rolls = " ".join([rest] + [str(s) for s in shown]).strip()
+        readings.append((0, swapped_rolls, totals[0], "Würfe und Zwischenstände vertauscht"))
+    variants: list[tuple[int, str, list[int | None], str]] = list(readings)
+    for c, r, s, why in [(0, rolls, shown, "")] + readings:
+        for cost, fixed in repair_totals(s):
+            fix = f"Zwischenstände korrigiert {s} -> {['?' if v is None else v for v in fixed]}"
+            variants.append((c + cost, r, fixed, ", ".join(filter(None, [why, fix]))))
+    return sorted(variants, key=lambda v: v[0])
+
+
 def check_player(p: dict) -> PlayerResult:
     """Rekonstruiert die Frames eines Spielers aus den gelesenen Zwischenständen und der
     Wurfzeile. Klappt das nicht, kommt die rohe Lesung zurück, mit den falschen Frames markiert."""
@@ -159,6 +244,19 @@ def check_player(p: dict) -> PlayerResult:
     rolls = str(p["rolls"])
 
     solution = solve(rolls, shown)
+    if solution is None:
+        # Billigste Korrektur, die eine Frame-Folge ergibt; bei gleichen Kosten die zur Wurfzeile passendste
+        found: list[tuple[int, Solution, str, list[int | None], str]] = []
+        for cost, r, s, why in score_variants(rolls, shown):
+            if found and cost > found[0][0]:
+                break
+            if (sol := solve(r, s)) is not None:
+                found.append((cost, sol, r, s, why))
+        if found:
+            _, solution, rolls, guessed, why = min(found, key=lambda f: (f[0], f[1].cost))
+            log(f"  {name}: {why}")
+            calc = running_scores(solution.frames)
+            shown = [calc[i] if v is None else v for i, v in enumerate(guessed)]
     if solution is not None:
         texts = [frames_to_symbols([f]) for f in solution.frames]
         marks = ["unsure" if i in solution.unsure else None for i in range(len(texts))]
@@ -183,6 +281,12 @@ def check_player(p: dict) -> PlayerResult:
         if ok:
             frames.append(f)
         marks.append(None if ok else "error")
+    if not _is_totals(shown) and len(frames) == len(texts) == 10:
+        # Keine Zwischenstände gelesen (z. B. nochmal die Wurfziffern), die Würfe sind aber
+        # regelkonform: übernehmen, aber ohne Gegenprüfung nur als unsicher
+        log(f"  {name}: keine Zwischenstände lesbar, Würfe ungeprüft übernommen")
+        problems = [f"{name}: Zwischenstände nicht lesbar, Würfe bitte prüfen"]
+        return PlayerResult(name, frames, texts, ["unsure"] * 10, problems, [], 1000.0)
     for i, (s, calc) in enumerate(zip(shown, running_scores(frames))):
         if s != calc:
             marks[i] = "error"
