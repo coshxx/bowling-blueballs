@@ -2,7 +2,7 @@
 import { computed, ref, watch } from 'vue';
 import { api } from '../api';
 import { formatDate } from '../format';
-import { shrink } from '../images';
+import { PHOTO_ACCEPT, shrink } from '../images';
 import { useLive } from '../live';
 import { session } from '../session';
 import type { Entry, Evening } from '../types';
@@ -77,7 +77,7 @@ useLive((c) => c.type === 'entry', () => load(true));
   <section>
     <div class="games-actions">
       <label v-if="canUpload" class="upload" :class="{ busy: uploading }">
-        <input type="file" accept="image/jpeg,image/png,image/webp" multiple :disabled="!!uploading" @change="upload" />
+        <input type="file" :accept="PHOTO_ACCEPT" multiple :disabled="!!uploading" @change="upload" />
         <span v-if="uploading" aria-busy="true">
           Wird hochgeladen<template v-if="uploading.total > 1"> ({{ uploading.current }} von {{ uploading.total }})</template> …
         </span>

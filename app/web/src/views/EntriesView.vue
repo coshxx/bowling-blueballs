@@ -4,7 +4,7 @@ import { useRoute, useRouter } from 'vue-router';
 import { api } from '../api';
 import EntryCard from '../components/EntryCard.vue';
 import { dateFromFilename, todayYmd } from '../format';
-import { shrink } from '../images';
+import { PHOTO_ACCEPT, shrink } from '../images';
 import { useLive } from '../live';
 import { currentGroup, session } from '../session';
 import type { Entry } from '../types';
@@ -129,7 +129,7 @@ useLive((c) => c.type === 'entry', () => load(true));
             <input
               ref="fileInput"
               type="file"
-              accept="image/jpeg,image/png,image/webp"
+              :accept="PHOTO_ACCEPT"
               :disabled="uploading"
               @change="onFileChange"
             />

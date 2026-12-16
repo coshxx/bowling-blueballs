@@ -1,3 +1,7 @@
+/** Für die Dateiauswahl. Das PDF ist Absicht, obwohl der Server es ablehnt: Bei reinen Bildfeldern öffnet Chrome auf
+ *  neueren Android-Versionen eine Fotoauswahl ohne Kamera, mit einem anderen Typ dabei das Menü mit Kamera und Dateien. */
+export const PHOTO_ACCEPT = 'image/jpeg,image/png,image/webp,application/pdf';
+
 const MAX_EDGE = 2000;
 
 /** Handy-Fotos (oft 5–12 MB) vor dem Upload verkleinern; bei jedem Problem geht das Original raus */
