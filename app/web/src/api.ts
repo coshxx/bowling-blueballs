@@ -73,9 +73,10 @@ export const api = {
   },
   removeAvatar: () => request<MeResponse>('DELETE', '/auth/avatar'),
 
-  listEntries: (groupId: number, opts: { filter?: 'review'; page?: number; pageSize?: number } = {}) => {
+  listEntries: (groupId: number, opts: { filter?: 'review'; playedOn?: string; page?: number; pageSize?: number } = {}) => {
     const params = new URLSearchParams();
     if (opts.filter) params.set('filter', opts.filter);
+    if (opts.playedOn) params.set('playedOn', opts.playedOn);
     if (opts.page) params.set('page', String(opts.page));
     if (opts.pageSize) params.set('pageSize', String(opts.pageSize));
     const qs = params.toString();

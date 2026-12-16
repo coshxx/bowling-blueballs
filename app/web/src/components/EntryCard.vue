@@ -5,7 +5,11 @@ import { formatDate, formatDateTime } from '../format';
 import type { Entry, EntryStatus } from '../types';
 import ScoreTable from './ScoreTable.vue';
 
-const props = defineProps<{ entry: Entry }>();
+const props = defineProps<{
+  entry: Entry;
+  /** Im Abend angezeigt: Die Detailansicht führt dann dorthin zurück */
+  eveningId?: number;
+}>();
 const emit = defineEmits<{ changed: [] }>();
 
 const STATUS_LABELS: Record<EntryStatus, string> = {
@@ -72,7 +76,7 @@ function remove() {
       <div class="actions">
         <RouterLink
           v-if="entry.status === 'review' || entry.status === 'approved'"
-          :to="{ name: 'entry', params: { id: entry.id } }"
+          :to="{ name: 'entry', params: { id: entry.id }, query: eveningId ? { abend: eveningId } : {} }"
           role="button"
           class="small"
           :class="{ outline: !entry.can.approve }"

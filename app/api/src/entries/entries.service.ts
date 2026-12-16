@@ -18,7 +18,7 @@ import { PrismaService } from '../common/prisma.service';
 import { config } from '../config';
 import { EventsService } from '../events/events.service';
 import { normalizeAlias } from '../players/players.service';
-import type { ApproveDto } from './entries.dto';
+import type { ApproveDto, ListEntriesQuery } from './entries.dto';
 import { detectImageType } from './image-type';
 import { WorkerService } from './worker.service';
 
@@ -101,9 +101,9 @@ export class EntriesService {
     return { entry, access };
   }
 
-  async list(user: SessionUser, groupId: number, filter: 'review' | undefined, page: number, pageSize: number) {
+  async list(user: SessionUser, groupId: number, { filter, playedOn, page, pageSize }: ListEntriesQuery) {
     const access = await this.access.member(user, groupId);
-    const where = { groupId, ...(filter ? { status: filter } : {}) };
+    const where = { groupId, ...(filter ? { status: filter } : {}), ...(playedOn ? { playedOn } : {}) };
     const [total, entries] = await this.prisma.$transaction([
       this.prisma.entry.count({ where }),
       this.prisma.entry.findMany({

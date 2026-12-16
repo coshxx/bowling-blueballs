@@ -20,7 +20,7 @@ export const router = createRouter({
       props: (r) => ({ id: Number(r.params.id) }),
     },
     { path: '/fotos', name: 'entries', component: () => import('./views/EntriesView.vue') },
-    { path: '/entries/:id', name: 'entry', component: () => import('./views/EntryView.vue'), props: (r) => ({ id: Number(r.params.id) }) },
+    { path: '/entries/:id', name: 'entry', component: () => import('./views/EntryView.vue'), props: (r) => ({ id: Number(r.params.id), eveningId: Number(r.query.abend) || undefined }) },
     { path: '/stats', name: 'stats', component: () => import('./views/StatsView.vue') },
     { path: '/profil', name: 'profile', component: () => import('./views/ProfileView.vue') },
     { path: '/admin', name: 'admin', component: () => import('./views/AdminView.vue'), meta: { admin: true } },
@@ -49,7 +49,9 @@ async function deployedSinceLoad(): Promise<boolean> {
   }
 }
 
-router.beforeEach(async (to) => {
+router.beforeEach(async (to, from) => {
+  // Nur die Abfrage geändert (z. B. Tab im Abend): selbe Seite, also nichts zu prüfen und sofort umschalten
+  if (to.name === from.name && to.path === from.path) return true;
   // Der allererste Aufruf merkt sich nur die Version
   if (await deployedSinceLoad()) {
     window.location.assign(to.fullPath);

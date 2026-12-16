@@ -79,7 +79,7 @@ const triggerRefresh = useLive((c) => c.type !== 'entry' && c.id === props.id, r
 </script>
 
 <template>
-  <p><RouterLink :to="{ name: 'evening', params: { id } }">← Zurück zum Abend</RouterLink></p>
+  <p><RouterLink :to="{ name: 'evening', params: { id }, query: { tab: 'spiele' } }">← Zurück zum Abend</RouterLink></p>
   <p v-if="loadError" class="msg-error">{{ loadError }}</p>
 
   <template v-if="lanes">

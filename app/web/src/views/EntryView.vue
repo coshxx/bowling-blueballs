@@ -9,8 +9,15 @@ import { useLive } from '../live';
 import { session } from '../session';
 import type { ApprovePlayer, Entry, FrameMark, Player, ResultPlayer } from '../types';
 
-const props = defineProps<{ id: number }>();
+const props = defineProps<{
+  id: number;
+  /** Von den Spielen dieses Abends gekommen */
+  eveningId?: number;
+}>();
 const router = useRouter();
+const backTo = computed(() =>
+  props.eveningId ? { name: 'evening', params: { id: props.eveningId }, query: { tab: 'spiele' } } : { name: 'entries' },
+);
 
 const NEW_PLAYER = '__new__';
 
@@ -168,7 +175,7 @@ async function approve() {
   submitError.value = null;
   try {
     await api.approve(entry.value.id, playedOn.value, isTeamGame.value, payload);
-    await router.push({ name: 'entries' });
+    await router.push(backTo.value);
   } catch (e) {
     submitError.value = (e as Error).message;
   } finally {
@@ -222,7 +229,7 @@ useLive((c) => c.type === 'entry' && c.id === props.id, refresh, () => busy.valu
 </script>
 
 <template>
-  <p><RouterLink :to="{ name: 'entries' }">← Zurück zu den Fotos</RouterLink></p>
+  <p><RouterLink :to="backTo">← Zurück {{ eveningId ? 'zum Abend' : 'zu den Fotos' }}</RouterLink></p>
   <p v-if="loadError" class="msg-error">{{ loadError }}</p>
 
   <template v-if="entry">

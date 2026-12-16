@@ -27,6 +27,11 @@ export class ListEntriesQuery {
   @IsIn(['review'])
   filter?: 'review';
 
+  /** Nur Einträge dieses Spieldatums, z. B. für die Fotos eines Abends */
+  @IsOptional()
+  @Matches(DATE_PATTERN, { message: 'Das Spieldatum muss im Format JJJJ-MM-TT sein.' })
+  playedOn?: string;
+
   @IsOptional()
   @Type(() => Number)
   @IsInt()

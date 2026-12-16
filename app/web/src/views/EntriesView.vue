@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router';
 import { api } from '../api';
 import EntryCard from '../components/EntryCard.vue';
 import { dateFromFilename, todayYmd } from '../format';
+import { shrink } from '../images';
 import { useLive } from '../live';
 import { currentGroup, session } from '../session';
 import type { Entry } from '../types';
@@ -76,31 +77,6 @@ function onFileChange() {
   const file = fileInput.value?.files?.[0];
   if (file) {
     playedOn.value = dateFromFilename(file.name) ?? todayYmd();
-  }
-}
-
-const MAX_EDGE = 2000;
-
-/** Handy-Fotos (oft 5–12 MB) vor dem Upload verkleinern; bei jedem Problem geht das Original raus */
-async function shrink(file: File): Promise<File> {
-  if (file.type !== 'image/jpeg' && file.type !== 'image/png' && file.type !== 'image/webp') return file;
-  try {
-    const bmp = await createImageBitmap(file, { imageOrientation: 'from-image' });
-    const scale = Math.min(1, MAX_EDGE / Math.max(bmp.width, bmp.height));
-    if (scale === 1 && file.size < 3 * 1024 * 1024) {
-      bmp.close();
-      return file;
-    }
-    const canvas = document.createElement('canvas');
-    canvas.width = Math.round(bmp.width * scale);
-    canvas.height = Math.round(bmp.height * scale);
-    canvas.getContext('2d')!.drawImage(bmp, 0, 0, canvas.width, canvas.height);
-    bmp.close();
-    const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.9));
-    if (!blob || blob.size >= file.size) return file;
-    return new File([blob], file.name.replace(/\.\w+$/, '') + '.jpg', { type: 'image/jpeg', lastModified: file.lastModified });
-  } catch {
-    return file;
   }
 }
 

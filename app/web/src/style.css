@@ -55,6 +55,12 @@ main.container {
   [type='submit'] {
     min-height: 44px;
   }
+  /* Links sind keine Buttons: Text in der höheren Fläche selbst mittig setzen */
+  a[role='button'] {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
   button.small,
   a[role='button'].small {
     min-height: 44px;
