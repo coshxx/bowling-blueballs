@@ -12,6 +12,7 @@ import type {
   AddConsumptionDto,
   BillDto,
   CreateEveningDto,
+  OrderDto,
   UpdateConsumptionDto,
   UpdateEveningDto,
 } from './evenings.dto';
@@ -315,6 +316,86 @@ export class EveningsService {
       }
     });
     return this.changed(user, evening);
+  }
+
+  /** Schnell eintragen: ein Stück für jede Person, für alle oder für keinen. */
+  async order(user: SessionUser, eveningId: number, dto: OrderDto) {
+    const { evening } = await this.loadOpen(user, eveningId);
+    const playerIds = [...new Set(dto.playerIds)];
+    if (playerIds.some((id) => !evening.attendees.some((a) => a.playerId === id))) {
+      throw new BadRequestException('Schnell eintragen geht nur für Teilnehmer des Abends.');
+    }
+    if (dto.containedInId !== undefined) this.checkContainer(evening, dto.containedInId);
+    await this.prisma.$transaction(async (tx) => {
+      const item = await this.orderedItem(tx, evening.locationId, dto, true);
+      for (const playerId of playerIds) {
+        const key = this.orderKey(eveningId, playerId, item.id, dto);
+        const same = await tx.consumption.findFirst({ where: key });
+        if (same && same.quantity >= 99) {
+          throw new ConflictException('Mehr als 99 Stück pro Position gehen nicht.');
+        }
+        if (same) await tx.consumption.update({ where: { id: same.id }, data: { quantity: { increment: 1 } } });
+        else await tx.consumption.create({ data: { ...key, quantity: 1 } });
+      }
+    });
+    return this.changed(user, evening);
+  }
+
+  /** Nimmt genau das zurück, was order() mit denselben Angaben eingetragen hat. */
+  async undoOrder(user: SessionUser, eveningId: number, dto: OrderDto) {
+    const { evening } = await this.loadOpen(user, eveningId);
+    await this.prisma.$transaction(async (tx) => {
+      const item = await this.orderedItem(tx, evening.locationId, dto, false);
+      for (const playerId of new Set(dto.playerIds)) {
+        const same = await tx.consumption.findFirst({ where: this.orderKey(eveningId, playerId, item.id, dto) });
+        if (!same) {
+          throw new ConflictException('Die Position wurde inzwischen geändert, bitte unten bei den Positionen korrigieren.');
+        }
+        if (same.quantity > 1) await tx.consumption.update({ where: { id: same.id }, data: { quantity: { decrement: 1 } } });
+        else await tx.consumption.delete({ where: { id: same.id } });
+      }
+      // Ein eben erst angelegter Artikel (z. B. vertippt) soll nicht auf der Karte zurückbleiben
+      const isNew = dto.itemName !== undefined && Date.now() - item.createdAt.getTime() < 60_000;
+      if (isNew && (await tx.consumption.count({ where: { menuItemId: item.id } })) === 0) {
+        await tx.menuItem.delete({ where: { id: item.id } });
+      }
+    });
+    return this.changed(user, evening);
+  }
+
+  /** Artikel einer Schnellbestellung: von der Karte, oder per Name; create legt ihn an bzw. übernimmt den Preis. */
+  private async orderedItem(tx: Tx, locationId: number | null, dto: OrderDto, create: boolean) {
+    if (locationId === null) {
+      throw new BadRequestException('Bitte zuerst eine Location für den Abend wählen.');
+    }
+    if ((dto.menuItemId === undefined) === (dto.itemName === undefined)) {
+      throw new BadRequestException('Bitte genau einen Artikel angeben.');
+    }
+    if (dto.itemName !== undefined && create) {
+      const name = cleanName(dto.itemName);
+      if (!name) throw new BadRequestException('Der Artikelname fehlt.');
+      return tx.menuItem.upsert({
+        where: { locationId_nameKey: { locationId, nameKey: nameKey(name) } },
+        create: { locationId, name, nameKey: nameKey(name), priceCents: dto.unitCents },
+        update: { priceCents: dto.unitCents, hidden: false },
+      });
+    }
+    const item = await tx.menuItem.findFirst({
+      where: { locationId, ...(dto.itemName !== undefined ? { nameKey: nameKey(dto.itemName) } : { id: dto.menuItemId }) },
+    });
+    if (!item) throw new BadRequestException('Der Artikel steht nicht auf der Karte dieser Location.');
+    return item;
+  }
+
+  /** Gleiche Person, Artikel, Preis und "steckt in" sind dieselbe Position (wie in addConsumption) */
+  private orderKey(eveningId: number, playerId: number, menuItemId: number, dto: OrderDto) {
+    return {
+      eveningId,
+      playerId,
+      menuItemId,
+      unitCents: dto.unitCents,
+      containedInId: dto.containedInId ?? null,
+    };
   }
 
   async updateConsumption(user: SessionUser, id: number, dto: UpdateConsumptionDto) {

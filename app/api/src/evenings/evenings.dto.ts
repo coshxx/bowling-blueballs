@@ -1,5 +1,6 @@
 import {
   ArrayMaxSize,
+  ArrayMinSize,
   IsArray,
   IsBoolean,
   IsInt,
@@ -99,6 +100,37 @@ export class AddConsumptionDto {
   @Min(0)
   @Max(MAX_CENTS)
   unitCents: number;
+}
+
+/** Schnell eintragen: je ein Stück für jede dieser Personen */
+export class OrderDto {
+  @IsArray()
+  @ArrayMinSize(1, { message: 'Bitte mindestens eine Person wählen.' })
+  @ArrayMaxSize(50)
+  @IsInt({ each: true })
+  playerIds: number[];
+
+  /** Artikel von der Karte … */
+  @IsOptional()
+  @IsInt()
+  menuItemId?: number;
+
+  /** … oder ein neuer mit diesem Namen, der dabei auf die Karte kommt */
+  @IsOptional()
+  @IsString()
+  @Length(1, 60, { message: 'Der Artikelname muss 1 bis 60 Zeichen lang sein.' })
+  itemName?: string;
+
+  /** Der Preis, der auf der Kachel stand bzw. eingegeben wurde */
+  @IsInt()
+  @Min(0)
+  @Max(MAX_CENTS)
+  unitCents: number;
+
+  /** Steckt in dieser geteilten Position (z. B. Leihschuhe in "Bowling") */
+  @IsOptional()
+  @IsInt()
+  containedInId?: number;
 }
 
 export class UpdateConsumptionDto {

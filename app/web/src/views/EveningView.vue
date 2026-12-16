@@ -1,8 +1,10 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue';
-import { useRouter } from 'vue-router';
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
+import { onBeforeRouteLeave, useRouter } from 'vue-router';
 import { api, NotFoundError } from '../api';
 import LocationSelect from '../components/LocationSelect.vue';
+import OrderSheet, { type PendingOrder } from '../components/OrderSheet.vue';
+import OrderToast, { type OrderFeedback } from '../components/OrderToast.vue';
 import UserAvatar from '../components/UserAvatar.vue';
 import {
   centsToInput,
@@ -15,7 +17,7 @@ import {
 } from '../format';
 import { useLive } from '../live';
 import { session } from '../session';
-import type { Evening, EveningAttendee, EveningItem, Location, MenuItem, Player } from '../types';
+import type { Evening, EveningAttendee, EveningItem, Location, MenuItem, Order, Player } from '../types';
 
 const props = defineProps<{ id: number }>();
 const router = useRouter();
@@ -50,6 +52,14 @@ const quantity = ref(1);
 const priceText = ref('');
 /** Preis von Hand geändert? Dann überschreibt die Artikelauswahl ihn nicht mehr */
 const priceTouched = ref(false);
+
+// Schnell eintragen
+/** Für wen das Feld offen ist; null = zu */
+const orderFor = ref<number[] | null>(null);
+const pendingOrders = ref<PendingOrder[]>([]);
+const feedback = ref<OrderFeedback | null>(null);
+const orderSheet = ref<InstanceType<typeof OrderSheet> | null>(null);
+const itemInput = ref<HTMLInputElement | null>(null);
 
 // Anteile einer geteilten Position bearbeiten
 const editingSharesOf = ref<number | null>(null);
@@ -173,6 +183,7 @@ function applyEvening(e: Evening) {
   editShareIds.value = editShareIds.value.filter(isAttendee);
   editContainedIds.value = editContainedIds.value.filter(hasItem);
   if (playerChoice.value && playerChoice.value !== NEW_PLAYER && !isAttendee(Number(playerChoice.value))) playerChoice.value = '';
+  if (orderFor.value) orderFor.value = orderFor.value.filter(isAttendee);
   if (containedIn.value && !hasItem(Number(containedIn.value))) containedIn.value = '';
   // Vorauswahl für die Freigabe: der Besitzer selbst, sonst der Erste mit Konto
   if (!recipientCandidates.value.some((a) => String(a.playerId) === recipientChoice.value)) {
@@ -273,6 +284,14 @@ function onPlayerChange() {
   if (playerChoice.value !== NEW_PLAYER) newPlayerName.value = '';
 }
 
+function resetItemFields() {
+  itemName.value = '';
+  quantity.value = 1;
+  priceText.value = '';
+  priceTouched.value = false;
+  containedIn.value = '';
+}
+
 async function addConsumption() {
   if (!evening.value || formError.value) return;
   const isNew = mode.value === 'single' && playerChoice.value === NEW_PLAYER;
@@ -298,20 +317,146 @@ async function addConsumption() {
       playerChoice.value = created ? String(created.id) : '';
       newPlayerName.value = '';
     }
-    itemName.value = '';
-    quantity.value = 1;
-    priceText.value = '';
-    priceTouched.value = false;
-    containedIn.value = '';
+    resetItemFields();
     return result;
   });
 }
 
+// --- Schnell eintragen ---
+
+const FEEDBACK_MS = 8000;
+let feedbackTimer: number | undefined;
+let undoLast: (() => void) | null = null;
+
+/** Ich zuerst, sonst alphabetisch wie überall */
+const orderPeople = computed(() => [...attendees.value].sort((a, b) => Number(b.isMe) - Number(a.isMe)));
+
+function showFeedback(next: OrderFeedback, undo: (() => void) | null = null) {
+  clearTimeout(feedbackTimer);
+  feedback.value = next;
+  undoLast = undo;
+  feedbackTimer = window.setTimeout(() => (feedback.value = null), FEEDBACK_MS);
+}
+
+function namesOf(playerIds: number[]): string {
+  if (playerIds.length > 2) return `${playerIds.length} Personen`;
+  return attendees.value.filter((a) => playerIds.includes(a.playerId)).map((a) => a.playerName).join(' und ');
+}
+
+function placeOrder(data: Order, name: string) {
+  const { playerIds, menuItemId } = data;
+  const what = `${name} für ${namesOf(playerIds)}`;
+  /** Neue Artikel haben noch keine Kachel, deren Zähler man vorab hochzählen könnte */
+  const count = (delta: 1 | -1) => {
+    if (menuItemId !== undefined) pendingOrders.value.push({ playerIds, menuItemId, delta });
+  };
+  const refreshMenu = async () => {
+    // Der Artikel ist neu auf der Karte (oder wieder weg); scheitert das Nachladen, holt es das nächste Signal nach
+    if (menuItemId === undefined) await loadMenu().catch(() => undefined);
+  };
+  const onError = (message: string) => showFeedback({ text: message, error: true });
+  let saved = false;
+
+  navigator.vibrate?.(10);
+  count(1);
+  enqueue(async () => {
+    const result = await api.order(props.id, data);
+    saved = true;
+    await refreshMenu();
+    return result;
+  }, onError);
+
+  showFeedback({ text: `${what} eingetragen`, canUndo: true }, () => {
+    count(-1);
+    showFeedback({ text: `${what} zurückgenommen` });
+    // Kam die Bestellung nie an, gibt es nichts zurückzunehmen
+    enqueue(async () => {
+      if (!saved) return;
+      const result = await api.undoOrder(props.id, data);
+      await refreshMenu();
+      return result;
+    }, onError);
+  });
+}
+
+/** Minus auf der Kachel: eins wieder wegnehmen, auch lange nach dem Eintragen */
+function removeOne(menuItem: MenuItem, playerId: number) {
+  const what = `${menuItem.name} für ${namesOf([playerId])}`;
+  const onError = (message: string) => showFeedback({ text: message, error: true });
+  let removed: Order | null = null;
+
+  navigator.vibrate?.(10);
+  pendingOrders.value.push({ playerIds: [playerId], menuItemId: menuItem.id, delta: -1 });
+  enqueue(async () => {
+    // Erst hier nachsehen: Bei schnellen Tipps ist der angezeigte Stand noch der alte. Gibt es den Artikel
+    // mehrfach (anderer Preis oder „steckt in“), geht das zuletzt Eingetragene zuerst.
+    const now = await api.getEvening(props.id);
+    const item = now.items.filter((i) => i.playerId === playerId && i.menuItemId === menuItem.id).at(-1);
+    if (!item) return now;
+    const data: Order = {
+      playerIds: [playerId],
+      menuItemId: menuItem.id,
+      unitCents: item.unitCents,
+      ...(item.containedInId !== null ? { containedInId: item.containedInId } : {}),
+    };
+    const result = await api.undoOrder(props.id, data);
+    removed = data;
+    return result;
+  }, onError);
+
+  showFeedback({ text: `${what} entfernt`, canUndo: true }, () => {
+    pendingOrders.value.push({ playerIds: [playerId], menuItemId: menuItem.id, delta: 1 });
+    showFeedback({ text: `${what} wieder eingetragen` });
+    enqueue(async () => (removed ? api.order(props.id, removed) : undefined), onError);
+  });
+}
+
+/** Geteilte Position: weiter im ausführlichen Formular, ohne Reste vom letzten Mal */
+function openSharedForm(name: string) {
+  orderFor.value = null;
+  resetItemFields();
+  setMode('shared');
+  itemName.value = name;
+  itemInput.value?.focus({ preventScroll: true });
+  void nextTick(() => itemInput.value?.scrollIntoView({ block: 'center' }));
+}
+
+// Inzwischen abgerechnet: nichts mehr einzutragen
+watch(editable, (now) => {
+  if (!now) orderFor.value = null;
+});
+// Die Zurück-Taste schließt erst das Feld, nicht die Seite
+onBeforeRouteLeave(() => {
+  if (orderFor.value === null) return true;
+  orderSheet.value?.back();
+  return false;
+});
+onBeforeUnmount(() => clearTimeout(feedbackTimer));
+
 // --- Positionen bearbeiten ---
 
-/** Mengenänderungen nacheinander senden, damit schnelle Klicks sich nicht überholen */
-let quantityQueue: Promise<void> = Promise.resolve();
-let pendingQuantity = 0;
+/** Schnelle Klicks nacheinander senden, damit sie sich nicht überholen */
+let queue: Promise<void> = Promise.resolve();
+let queued = 0;
+
+/** Sendet eine Änderung im Hintergrund, ohne die Seite zu sperren. */
+function enqueue(action: () => Promise<Evening | void>, onError: (message: string) => void) {
+  ownChanges++;
+  queued++;
+  queue = queue.then(async () => {
+    let result: Evening | void = undefined;
+    try {
+      result = await action();
+    } catch (err) {
+      onError((err as Error).message);
+    }
+    // Erst nach der letzten Änderung den Stand vom Server übernehmen, sonst springt die Zahl zurück
+    if (queued === 1) result ??= await api.getEvening(props.id).catch(() => undefined);
+    if (--queued > 0) return;
+    if (result) applyEvening(result);
+    pendingOrders.value = [];
+  });
+}
 
 /** Ändert die Menge sofort in der Anzeige (ohne die Seite zu sperren) und speichert im Hintergrund.
  *  Die Beträge pro Person kommen mit der Antwort vom Server. */
@@ -326,19 +471,10 @@ function changeQuantity(item: EveningItem, delta: number) {
   local.quantity = next;
   local.totalCents = next * local.unitCents;
   e.totalCents = e.items.filter((i) => i.containedInId === null).reduce((sum, i) => sum + i.totalCents, 0);
-  ownChanges++;
-  pendingQuantity++;
-  quantityQueue = quantityQueue.then(async () => {
-    try {
-      const result = await api.updateConsumption(item.id, { quantity: next });
-      // Erst nach der letzten Änderung den Stand vom Server übernehmen, sonst springt die Zahl zurück
-      if (--pendingQuantity === 0) applyEvening(result);
-    } catch (err) {
-      pendingQuantity--;
-      error.value = (err as Error).message;
-      applyEvening(await api.getEvening(props.id).catch(() => evening.value!));
-    }
-  });
+  enqueue(
+    () => api.updateConsumption(item.id, { quantity: next }),
+    (message) => (error.value = message),
+  );
 }
 
 function changePrice(item: EveningItem) {
@@ -450,7 +586,7 @@ void load();
 const triggerRefresh = useLive(
   (c) => c.type === 'evening' && c.id === props.id,
   refresh,
-  () => busy.value || pendingQuantity > 0,
+  () => busy.value || queued > 0,
 );
 </script>
 
@@ -472,6 +608,34 @@ const triggerRefresh = useLive(
         🎳 Bahnen auslosen
       </RouterLink>
     </p>
+
+    <article v-if="editable" class="quick">
+      <header>Wer bekommt was?</header>
+      <p v-if="!evening.location" class="msg-warn">Wähle zuerst weiter unten eine Location, zu ihr gehört die Karte.</p>
+      <p v-else-if="attendees.length === 0" class="muted">Wähle weiter unten aus, wer dabei ist.</p>
+      <div v-else class="quick-people">
+        <button v-for="a in orderPeople" :key="a.playerId" type="button" @click="orderFor = [a.playerId]">
+          <UserAvatar :name="a.playerName" :url="a.avatarUrl" :size="48" :zoom="false" />
+          <span>{{ a.playerName }}</span>
+        </button>
+      </div>
+      <OrderSheet
+        ref="orderSheet"
+        v-model="orderFor"
+        :attendees="orderPeople"
+        :items="evening.items"
+        :menu="menu"
+        :pending="pendingOrders"
+        :feedback="feedback"
+        @order="placeOrder"
+        @remove="removeOne"
+        @undo="undoLast?.()"
+        @shared="openSharedForm"
+      />
+      <div v-if="feedback && orderFor === null" class="floating">
+        <OrderToast :feedback="feedback" @undo="undoLast?.()" />
+      </div>
+    </article>
 
     <!-- Abgerechnet: eigener Anteil zuerst -->
     <article v-if="evening.status !== 'open' && me && !me.isRecipient && me.amountCents > 0" class="my-share">
@@ -666,6 +830,7 @@ const triggerRefresh = useLive(
           <label class="item">
             Artikel
             <input
+              ref="itemInput"
               v-model="itemName"
               list="menu-items"
               maxlength="60"
@@ -878,6 +1043,51 @@ const triggerRefresh = useLive(
 </template>
 
 <style scoped>
+.quick > p {
+  margin-bottom: 0;
+}
+.quick-people {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(4.5rem, 1fr));
+  gap: 0.25rem;
+}
+.quick-people button {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.3rem;
+  min-width: 0;
+  margin: 0;
+  padding: 0.4rem 0.2rem;
+  border: 0;
+  background: none;
+  color: inherit;
+  font-size: 0.8rem;
+  line-height: 1.2;
+  touch-action: manipulation;
+}
+.quick-people button span:last-child {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* Meldung bei geschlossenem Feld, am Handy über der unteren Navigation */
+.floating {
+  position: fixed;
+  right: 0.75rem;
+  bottom: 1rem;
+  left: 0.75rem;
+  z-index: 20;
+  display: flex;
+  max-width: 30rem;
+  margin: 0 auto;
+}
+@media (max-width: 767px) {
+  .floating {
+    bottom: calc(4.25rem + env(safe-area-inset-bottom));
+  }
+}
 .muted {
   color: var(--pico-muted-color);
 }

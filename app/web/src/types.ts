@@ -241,6 +241,17 @@ export interface AddConsumption {
   unitCents: number;
 }
 
+/** Schnell eintragen: je ein Stück für jede Person */
+export interface Order {
+  playerIds: number[];
+  /** Artikel von der Karte … */
+  menuItemId?: number;
+  /** … oder neuer Artikel mit diesem Namen */
+  itemName?: string;
+  unitCents: number;
+  containedInId?: number;
+}
+
 export type Lane = 'left' | 'right';
 
 export interface LanePerson {

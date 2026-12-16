@@ -12,6 +12,7 @@ import type {
   GroupStats,
   Location,
   Member,
+  Order,
   MenuItem,
   MeResponse,
   Player,
@@ -133,6 +134,8 @@ export const api = {
   reopenEvening: (id: number) => request<Evening>('POST', `/evenings/${id}/reopen`),
   addConsumption: (eveningId: number, data: AddConsumption) =>
     request<Evening>('POST', `/evenings/${eveningId}/consumptions`, data),
+  order: (eveningId: number, data: Order) => request<Evening>('POST', `/evenings/${eveningId}/orders`, data),
+  undoOrder: (eveningId: number, data: Order) => request<Evening>('POST', `/evenings/${eveningId}/orders/undo`, data),
   updateConsumption: (
     id: number,
     data: { quantity?: number; unitCents?: number; sharedWith?: number[]; containedInId?: number | null },

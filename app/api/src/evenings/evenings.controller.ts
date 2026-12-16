@@ -7,6 +7,7 @@ import {
   BillDto,
   CreateEveningDto,
   MarkPaidDto,
+  OrderDto,
   SetContainedDto,
   UpdateConsumptionDto,
   UpdateEveningDto,
@@ -83,6 +84,18 @@ export class EveningsController {
   @Post('evenings/:id/consumptions')
   addConsumption(@CurrentUser() user: SessionUser, @Param('id', ParseIntPipe) id: number, @Body() dto: AddConsumptionDto) {
     return this.evenings.addConsumption(user, id, dto);
+  }
+
+  @Post('evenings/:id/orders')
+  @HttpCode(200)
+  order(@CurrentUser() user: SessionUser, @Param('id', ParseIntPipe) id: number, @Body() dto: OrderDto) {
+    return this.evenings.order(user, id, dto);
+  }
+
+  @Post('evenings/:id/orders/undo')
+  @HttpCode(200)
+  undoOrder(@CurrentUser() user: SessionUser, @Param('id', ParseIntPipe) id: number, @Body() dto: OrderDto) {
+    return this.evenings.undoOrder(user, id, dto);
   }
 
   @Patch('consumptions/:id')
