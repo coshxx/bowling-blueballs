@@ -5,6 +5,7 @@ import { api } from '../api';
 import AvatarStack from '../components/AvatarStack.vue';
 import LocationSelect from '../components/LocationSelect.vue';
 import { EVENING_STATUS_LABELS, formatDate, formatDateTime, formatEuro, todayYmd } from '../format';
+import { useLive } from '../live';
 import { currentGroup, session } from '../session';
 import type { EveningSummary, Location } from '../types';
 
@@ -59,6 +60,15 @@ function sameDayCount(e: EveningSummary): number {
 }
 
 watch(() => session.groupId, load, { immediate: true });
+useLive(
+  (c) => c.type === 'evening',
+  async () => {
+    const groupId = currentGroup.value?.id;
+    if (!groupId) return;
+    const result = await api.listEvenings(groupId);
+    if (groupId === currentGroup.value?.id) evenings.value = result;
+  },
+);
 </script>
 
 <template>

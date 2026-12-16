@@ -4,6 +4,7 @@ import type { SessionUser } from '../auth/session';
 import { AccessService } from '../common/access.service';
 import { avatarUrl } from '../common/avatar';
 import { PrismaService } from '../common/prisma.service';
+import { EventsService } from '../events/events.service';
 import type { AssignLaneDto, Lane, RollLanesDto } from './lanes.dto';
 
 const LANE_INCLUDE = {
@@ -37,6 +38,7 @@ export class LanesService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly access: AccessService,
+    private readonly events: EventsService,
   ) {}
 
   private async load(user: SessionUser, id: number) {
@@ -110,6 +112,7 @@ export class LanesService {
         assignments: { create: [...lanes].map(([playerId, lane]) => ({ playerId, lane })) },
       },
     });
+    this.events.changed(evening.groupId, 'lanes', id);
     return this.get(user, id);
   }
 
@@ -126,6 +129,7 @@ export class LanesService {
       create: { roundId: current.id, playerId: dto.playerId, lane: dto.lane },
       update: { lane: dto.lane },
     });
+    this.events.changed(evening.groupId, 'lanes', id);
     return this.get(user, id);
   }
 }

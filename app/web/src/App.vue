@@ -4,33 +4,35 @@ import { useRoute, useRouter } from 'vue-router';
 import { api } from './api';
 import UserAvatar from './components/UserAvatar.vue';
 import { formatEuro } from './format';
+import { startLive, useLive } from './live';
 import { avatarZoom, closeAvatarZoom } from './avatarZoom';
 import { applySession, currentGroup, selectGroup, session } from './session';
 
 const router = useRouter();
 const route = useRoute();
 
-/** Fotos, die auf Freigabe warten, und was man selbst noch zahlen muss – nach jedem Seitenwechsel neu */
+/** Fotos, die auf Freigabe warten, und was man selbst noch zahlen muss – nach jedem Seitenwechsel und bei Änderungen neu */
 const reviewCount = ref(0);
 const myOpenCents = ref(0);
-watch(
-  [() => currentGroup.value?.id, () => route.fullPath],
-  async ([groupId]) => {
-    if (!groupId) {
-      reviewCount.value = 0;
-      myOpenCents.value = 0;
-      return;
-    }
-    try {
-      const [review, evenings] = await Promise.all([api.listEntries(groupId, { filter: 'review', pageSize: 1 }), api.listEvenings(groupId)]);
-      reviewCount.value = review.total;
-      myOpenCents.value = evenings.reduce((sum, e) => sum + e.myOpenCents, 0);
-    } catch {
-      // Zähler sind nur ein Hinweis
-    }
-  },
-  { immediate: true },
-);
+async function loadCounters() {
+  const groupId = currentGroup.value?.id;
+  if (!groupId) {
+    reviewCount.value = 0;
+    myOpenCents.value = 0;
+    return;
+  }
+  try {
+    const [review, evenings] = await Promise.all([api.listEntries(groupId, { filter: 'review', pageSize: 1 }), api.listEvenings(groupId)]);
+    if (groupId !== currentGroup.value?.id) return; // inzwischen Gruppe gewechselt
+    reviewCount.value = review.total;
+    myOpenCents.value = evenings.reduce((sum, e) => sum + e.myOpenCents, 0);
+  } catch {
+    // Zähler sind nur ein Hinweis
+  }
+}
+watch([() => currentGroup.value?.id, () => route.fullPath], loadCounters, { immediate: true });
+startLive();
+useLive((c) => c.type !== 'lanes', loadCounters);
 
 function onKey(e: KeyboardEvent) {
   if (e.key === 'Escape') closeAvatarZoom();

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
 import { useRouter } from 'vue-router';
-import { api } from '../api';
+import { api, NotFoundError } from '../api';
 import LocationSelect from '../components/LocationSelect.vue';
 import UserAvatar from '../components/UserAvatar.vue';
 import {
@@ -13,6 +13,7 @@ import {
   paypalLink,
   parseEuro,
 } from '../format';
+import { useLive } from '../live';
 import { session } from '../session';
 import type { Evening, EveningAttendee, EveningItem, Location, MenuItem, Player } from '../types';
 
@@ -30,6 +31,10 @@ const sharedNames = ref<string[]>([]);
 const loadError = ref<string | null>(null);
 const error = ref<string | null>(null);
 const busy = ref(false);
+
+// Stammdaten: eigene Eingabefelder, damit Nachladen kein halb getipptes Feld überschreibt
+const dateDraft = ref('');
+const labelDraft = ref('');
 
 // Teilnehmer
 const guestName = ref('');
@@ -157,7 +162,18 @@ async function loadMenu() {
 }
 
 function applyEvening(e: Evening) {
+  const before = evening.value;
+  if (!before || dateDraft.value === before.date) dateDraft.value = e.date;
+  if (!before || labelDraft.value === (before.label ?? '')) labelDraft.value = e.label ?? '';
   evening.value = e;
+  // Auswahlen auf Teilnehmer und Positionen beschränken, die es noch gibt
+  const isAttendee = (id: number) => attendeeIds.value.has(id);
+  const hasItem = (id: number) => e.items.some((i) => i.id === id);
+  shareIds.value = shareIds.value.filter(isAttendee);
+  editShareIds.value = editShareIds.value.filter(isAttendee);
+  editContainedIds.value = editContainedIds.value.filter(hasItem);
+  if (playerChoice.value && playerChoice.value !== NEW_PLAYER && !isAttendee(Number(playerChoice.value))) playerChoice.value = '';
+  if (containedIn.value && !hasItem(Number(containedIn.value))) containedIn.value = '';
   // Vorauswahl für die Freigabe: der Besitzer selbst, sonst der Erste mit Konto
   if (!recipientCandidates.value.some((a) => String(a.playerId) === recipientChoice.value)) {
     const preferred = (e.isOwner && recipientCandidates.value.find((a) => a.isMe)) || recipientCandidates.value[0];
@@ -177,8 +193,34 @@ async function load() {
   }
 }
 
+/** Zählt eigene Änderungen, um überholte Antworten beim Nachladen zu erkennen */
+let ownChanges = 0;
+
+/** Änderungen von anderen übernehmen; halb ausgefüllte Formulare bleiben stehen */
+async function refresh() {
+  const seen = ownChanges;
+  try {
+    const e = await api.getEvening(props.id);
+    const [p, l] = await Promise.all([api.listPlayers(e.groupId), api.listLocations()]);
+    if (seen !== ownChanges) {
+      triggerRefresh();
+      return;
+    }
+    players.value = p;
+    locations.value = l;
+    applyEvening(e);
+    loadError.value = null;
+    await loadMenu();
+  } catch (err) {
+    if (!(err instanceof NotFoundError)) throw err;
+    evening.value = null;
+    loadError.value = 'Dieser Abend wurde inzwischen gelöscht.';
+  }
+}
+
 /** Führt eine Änderung aus und übernimmt den zurückgegebenen Abend. */
 async function run(action: () => Promise<Evening | void>) {
+  ownChanges++;
   busy.value = true;
   error.value = null;
   try {
@@ -284,6 +326,7 @@ function changeQuantity(item: EveningItem, delta: number) {
   local.quantity = next;
   local.totalCents = next * local.unitCents;
   e.totalCents = e.items.filter((i) => i.containedInId === null).reduce((sum, i) => sum + i.totalCents, 0);
+  ownChanges++;
   pendingQuantity++;
   quantityQueue = quantityQueue.then(async () => {
     try {
@@ -348,20 +391,21 @@ function containerName(id: number | null): string {
 
 // --- Abend ---
 
-function saveDate(e: Event) {
-  const date = (e.target as HTMLInputElement).value;
+function saveDate() {
+  const date = dateDraft.value;
   if (date && date !== evening.value?.date) void run(() => api.updateEvening(props.id, { date }));
 }
 
-function saveLabel(e: Event) {
-  const label = (e.target as HTMLInputElement).value.trim();
+function saveLabel() {
+  const label = labelDraft.value.trim().replace(/\s+/g, ' ');
+  labelDraft.value = label;
   if (label !== (evening.value?.label ?? '')) void run(() => api.updateEvening(props.id, { label: label || null }));
 }
 
 function saveLocation(locationId: number | null) {
   void run(async () => {
     const result = await api.updateEvening(props.id, { locationId });
-    evening.value = result;
+    applyEvening(result);
     await loadMenu();
     return result;
   });
@@ -403,6 +447,11 @@ function togglePaid(a: EveningAttendee) {
 }
 
 void load();
+const triggerRefresh = useLive(
+  (c) => c.type === 'evening' && c.id === props.id,
+  refresh,
+  () => busy.value || pendingQuantity > 0,
+);
 </script>
 
 <template>
@@ -546,7 +595,7 @@ void load();
       <div class="grid">
         <label>
           Datum
-          <input type="date" :value="evening.date" required :disabled="!editable || busy" @change="saveDate" />
+          <input v-model="dateDraft" type="date" required :disabled="!editable || busy" @change="saveDate" />
         </label>
         <label>
           Location
@@ -561,7 +610,7 @@ void load();
         <label>
           Bezeichnung <small class="muted">(optional)</small>
           <input
-            :value="evening.label ?? ''"
+            v-model="labelDraft"
             maxlength="60"
             placeholder="z. B. Firmenfeier"
             :disabled="!editable || busy"

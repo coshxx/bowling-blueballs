@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router';
 import { api } from '../api';
 import EntryCard from '../components/EntryCard.vue';
 import { dateFromFilename, todayYmd } from '../format';
+import { useLive } from '../live';
 import { currentGroup, session } from '../session';
 import type { Entry } from '../types';
 
@@ -31,12 +32,14 @@ const loadError = ref<string | null>(null);
 const fileInput = ref<HTMLInputElement | null>(null);
 const playedOn = ref(todayYmd());
 const uploading = ref(false);
-const uploadMessage = ref<string | null>(null);
+/** Zuletzt hochgeladenes Foto, um dessen Analyse zu verfolgen */
+const uploaded = ref<Entry | null>(null);
 const uploadError = ref<string | null>(null);
 
 let loadSeq = 0;
 
-async function load() {
+/** background: Nachladen durch ein Live-Signal; scheitert es, bleibt der angezeigte Stand stehen */
+async function load(background = false) {
   const seq = ++loadSeq;
   if (!currentGroup.value) {
     entries.value = [];
@@ -53,12 +56,19 @@ async function load() {
     entries.value = res.items;
     total.value = res.total;
     loadError.value = null;
+    if (uploaded.value) {
+      const { id } = uploaded.value;
+      // Steht es nicht auf dieser Seite, einzeln holen; null, wenn es inzwischen gelöscht wurde
+      const latest = res.items.find((e) => e.id === id) ?? (await api.getEntry(id).catch(() => null));
+      if (uploaded.value?.id === id) uploaded.value = latest;
+      if (seq !== loadSeq) return;
+    }
     // z. B. nach dem Löschen des letzten Eintrags einer Seite
     if (res.items.length === 0 && page.value > 1) {
       goTo(Math.max(1, Math.ceil(res.total / PAGE_SIZE)));
     }
   } catch (e) {
-    if (seq === loadSeq) loadError.value = (e as Error).message;
+    if (seq === loadSeq && !background) loadError.value = (e as Error).message;
   }
 }
 
@@ -101,11 +111,10 @@ async function upload() {
     return;
   }
   uploading.value = true;
-  uploadMessage.value = null;
+  uploaded.value = null;
   uploadError.value = null;
   try {
-    await api.upload(currentGroup.value.id, await shrink(file), playedOn.value);
-    uploadMessage.value = 'Hochgeladen. Das Bild wird im Hintergrund verarbeitet – mit F5 aktualisieren.';
+    uploaded.value = await api.upload(currentGroup.value.id, await shrink(file), playedOn.value);
     fileInput.value!.value = '';
     playedOn.value = todayYmd();
     if (page.value > 1) goTo(1);
@@ -118,11 +127,13 @@ async function upload() {
 }
 
 // Gruppe oder Filter gewechselt: zurück auf Seite 1 (der Seitenwechsel lädt dann neu)
-watch([() => session.groupId, filter], () => {
+watch([() => session.groupId, filter], ([groupId], [oldGroupId]) => {
+  if (groupId !== oldGroupId) uploaded.value = null;
   if (page.value > 1) goTo(1);
   else void load();
 }, { immediate: true });
-watch(page, load);
+watch(page, () => void load());
+useLive((c) => c.type === 'entry', () => load(true));
 </script>
 
 <template>
@@ -156,7 +167,19 @@ watch(page, load);
         </div>
         <button type="submit" :aria-busy="uploading" :disabled="uploading">Hochladen</button>
       </form>
-      <p v-if="uploadMessage" class="msg-ok">{{ uploadMessage }}</p>
+      <p v-if="uploaded" role="status" class="upload-status">
+        <span v-if="uploaded.status === 'pending'" aria-busy="true">Hochgeladen, wartet auf die Analyse …</span>
+        <span v-else-if="uploaded.status === 'running'" aria-busy="true">Foto wird analysiert …</span>
+        <span v-else-if="uploaded.status === 'failed'" class="msg-error">Die Analyse ist fehlgeschlagen.</span>
+        <template v-else-if="uploaded.status === 'review'">
+          <span class="msg-ok">Fertig analysiert!</span>
+          <RouterLink v-if="uploaded.can.approve" :to="{ name: 'entry', params: { id: uploaded.id } }" role="button" class="small">
+            Jetzt prüfen
+          </RouterLink>
+          <span v-else>Jetzt muss es jemand anderes prüfen und freigeben.</span>
+        </template>
+        <span v-else class="msg-ok">Freigegeben<template v-if="uploaded.approvedBy"> von {{ uploaded.approvedBy }}</template>.</span>
+      </p>
       <p v-if="uploadError" class="msg-error">{{ uploadError }}</p>
     </article>
 
@@ -178,6 +201,13 @@ watch(page, load);
 </template>
 
 <style scoped>
+.upload-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 1rem;
+  margin: 0;
+}
 .filter {
   max-width: 20rem;
 }

@@ -5,6 +5,7 @@ import { AccessService, GroupAccess } from '../common/access.service';
 import { avatarUrl } from '../common/avatar';
 import { cleanName, nameKey } from '../common/names';
 import { PrismaService } from '../common/prisma.service';
+import { EventsService } from '../events/events.service';
 import { computeBill } from './billing';
 import type {
   AddAttendeeDto,
@@ -41,6 +42,7 @@ export class EveningsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly access: AccessService,
+    private readonly events: EventsService,
   ) {}
 
   private toDto(e: EveningWithRelations, user: SessionUser, access: GroupAccess) {
@@ -203,7 +205,7 @@ export class EveningsService {
         ...(ownPlayer ? { attendees: { create: { playerId: ownPlayer.id } } } : {}),
       },
     });
-    return this.get(user, evening.id);
+    return this.changed(user, evening);
   }
 
   async update(user: SessionUser, id: number, dto: UpdateEveningDto) {
@@ -223,7 +225,7 @@ export class EveningsService {
         ...(dto.label !== undefined ? { label: cleanName(dto.label ?? '') || null } : {}),
       },
     });
-    return this.get(user, id);
+    return this.changed(user, evening);
   }
 
   async delete(user: SessionUser, id: number) {
@@ -233,6 +235,7 @@ export class EveningsService {
     }
     // Positionen, Anteile und Teilnehmer hängen per Cascade am Abend
     await this.prisma.evening.delete({ where: { id } });
+    this.events.changed(evening.groupId, 'evening', id);
   }
 
   // --- Teilnehmer ---
@@ -243,7 +246,7 @@ export class EveningsService {
       const playerId = await this.resolvePlayer(tx, evening.groupId, dto);
       await this.ensureAttendee(tx, id, playerId);
     });
-    return this.get(user, id);
+    return this.changed(user, evening);
   }
 
   async removeAttendee(user: SessionUser, id: number, playerId: number) {
@@ -252,7 +255,7 @@ export class EveningsService {
       throw new ConflictException('Wer schon Positionen oder Anteile hat, lässt sich nicht entfernen.');
     }
     await this.prisma.eveningAttendee.deleteMany({ where: { eveningId: id, playerId } });
-    return this.get(user, id);
+    return this.changed(user, evening);
   }
 
   // --- Positionen ---
@@ -311,7 +314,7 @@ export class EveningsService {
         });
       }
     });
-    return this.get(user, eveningId);
+    return this.changed(user, evening);
   }
 
   async updateConsumption(user: SessionUser, id: number, dto: UpdateConsumptionDto) {
@@ -340,7 +343,7 @@ export class EveningsService {
         await tx.menuItem.update({ where: { id: consumption.menuItemId }, data: { priceCents: dto.unitCents } });
       }
     });
-    return this.get(user, consumption.eveningId);
+    return this.changed(user, evening);
   }
 
   /** Legt fest, welche Einzelpositionen in einer geteilten Position stecken (z. B. alle Leihschuhe in der Bahn). */
@@ -358,7 +361,7 @@ export class EveningsService {
       this.prisma.consumption.updateMany({ where: { containedInId: id, id: { notIn: ids } }, data: { containedInId: null } }),
       this.prisma.consumption.updateMany({ where: { id: { in: ids } }, data: { containedInId: id } }),
     ]);
-    return this.get(user, consumption.eveningId);
+    return this.changed(user, evening);
   }
 
   async deleteConsumption(user: SessionUser, id: number) {
@@ -368,7 +371,7 @@ export class EveningsService {
       throw new ConflictException('In dieser Position stecken noch andere Positionen. Bitte diese zuerst lösen oder entfernen.');
     }
     await this.prisma.consumption.delete({ where: { id } });
-    return this.get(user, consumption.eveningId);
+    return this.changed(user, evening);
   }
 
   // --- Abrechnung ---
@@ -404,7 +407,7 @@ export class EveningsService {
     if (count === 0) {
       throw new ConflictException('Der Abend hat sich inzwischen geändert, bitte neu laden.');
     }
-    return this.get(user, id);
+    return this.changed(user, evening);
   }
 
   /** Öffnet einen freigegebenen Abend wieder: der Besitzer, solange niemand bezahlt hat, Admins immer. */
@@ -417,7 +420,7 @@ export class EveningsService {
     }
     // Bezahlt-Häkchen bleiben stehen; ändern sich Beträge, zeigt paidCentsDiffer das an
     await this.prisma.evening.update({ where: { id }, data: { status: 'open', billedAt: null } });
-    return this.get(user, id);
+    return this.changed(user, evening);
   }
 
   /** Hakt einen Anteil als bezahlt ab oder nimmt das zurück: der Teilnehmer selbst oder der Besitzer. */
@@ -436,10 +439,16 @@ export class EveningsService {
         ? { paidAt: new Date(), paidById: user.id, paidCents: attendee.amountCents }
         : { paidAt: null, paidById: null, paidCents: null },
     });
-    return this.get(user, id);
+    return this.changed(user, evening);
   }
 
   // --- Hilfen ---
+
+  /** Nach jeder gespeicherten Änderung: andere Browser benachrichtigen und den neuen Stand zurückgeben. */
+  private changed(user: SessionUser, evening: { id: number; groupId: number }) {
+    this.events.changed(evening.groupId, 'evening', evening.id);
+    return this.get(user, evening.id);
+  }
 
   /** Bestehender Spieler der Gruppe oder neuer mit diesem Namen (Gleichnamige werden wiederverwendet). */
   private async resolvePlayer(tx: Tx, groupId: number, dto: { playerId?: number; newPlayerName?: string }) {

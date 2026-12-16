@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
-import { api } from '../api';
+import { api, NotFoundError } from '../api';
 import UserAvatar from '../components/UserAvatar.vue';
 import { formatDateTime } from '../format';
+import { useLive } from '../live';
 import type { Lane, LanePerson, Lanes } from '../types';
 
 const props = defineProps<{ id: number }>();
@@ -18,11 +19,10 @@ const current = computed(() => lanes.value?.rounds[0] ?? null);
 const history = computed(() => lanes.value?.rounds.slice(1) ?? []);
 
 function setLanes(l: Lanes) {
-  const first = lanes.value === null;
+  const known = new Set(lanes.value?.attendees.map((a) => a.playerId));
   lanes.value = l;
-  // Beim ersten Laden sind alle Teilnehmer ausgewählt; später bleibt die Auswahl bestehen, soweit es die Leute noch gibt
-  const ids = new Set(l.attendees.map((a) => a.playerId));
-  playing.value = first ? ids : new Set([...playing.value].filter((p) => ids.has(p)));
+  // Wer neu dazukommt, ist ausgewählt; sonst bleibt die Auswahl bestehen, soweit es die Leute noch gibt
+  playing.value = new Set(l.attendees.map((a) => a.playerId).filter((id) => !known.has(id) || playing.value.has(id)));
 }
 
 async function load() {
@@ -60,7 +60,22 @@ function moveTo(person: LanePerson, lane: Lane) {
   void run(() => api.assignLane(props.id, person.playerId, lane));
 }
 
+async function refresh() {
+  const shown = lanes.value;
+  try {
+    const latest = await api.getLanes(props.id);
+    // Wurde währenddessen hier selbst ausgelost oder verschoben, ist die Antwort womöglich schon veraltet
+    if (busy.value || lanes.value !== shown) triggerRefresh();
+    else setLanes(latest);
+  } catch (e) {
+    if (!(e instanceof NotFoundError)) throw e;
+    lanes.value = null;
+    loadError.value = 'Dieser Abend wurde inzwischen gelöscht.';
+  }
+}
+
 void load();
+const triggerRefresh = useLive((c) => c.type !== 'entry' && c.id === props.id, refresh, () => busy.value);
 </script>
 
 <template>

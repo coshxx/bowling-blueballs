@@ -16,6 +16,7 @@ import { avatarUrl } from '../common/avatar';
 import { isComplete, runningScores, validateFrames } from '../common/bowling';
 import { PrismaService } from '../common/prisma.service';
 import { config } from '../config';
+import { EventsService } from '../events/events.service';
 import { normalizeAlias } from '../players/players.service';
 import type { ApproveDto } from './entries.dto';
 import { detectImageType } from './image-type';
@@ -45,6 +46,7 @@ export class EntriesService {
     private readonly prisma: PrismaService,
     private readonly access: AccessService,
     private readonly worker: WorkerService,
+    private readonly events: EventsService,
   ) {}
 
   private toDto(e: EntryWithRelations, user: SessionUser, access: GroupAccess) {
@@ -134,6 +136,7 @@ export class EntriesService {
       data: { groupId, uploaderId: user.id, imageFile, imageType: type.mime, playedOn },
       include: ENTRY_INCLUDE,
     });
+    this.events.changed(groupId, 'entry', entry.id);
     this.worker.wake();
     return this.toDto(entry, user, access);
   }
@@ -152,6 +155,7 @@ export class EntriesService {
     if (count === 0) {
       throw new ConflictException('Der Eintrag hat sich inzwischen geändert, bitte neu laden.');
     }
+    this.events.changed(entry.groupId, 'entry', id);
     this.worker.wake();
     return this.get(user, id);
   }
@@ -233,6 +237,7 @@ export class EntriesService {
         throw new ConflictException('Der Eintrag hat sich inzwischen geändert, bitte neu laden.');
       }
     });
+    this.events.changed(entry.groupId, 'entry', id);
     return this.get(user, id);
   }
 
@@ -251,6 +256,7 @@ export class EntriesService {
       this.prisma.game.deleteMany({ where: { entryId: id } }),
       this.prisma.entry.update({ where: { id }, data: { status: 'review', approvedById: null, approvedAt: null } }),
     ]);
+    this.events.changed(entry.groupId, 'entry', id);
     return this.get(user, id);
   }
 
@@ -260,6 +266,7 @@ export class EntriesService {
       throw new ForbiddenException('Diesen Eintrag darfst du nicht löschen.');
     }
     await this.prisma.entry.delete({ where: { id } });
+    this.events.changed(entry.groupId, 'entry', id);
     if (entry.imageFile) {
       await unlink(join(config.imagesDir, entry.imageFile)).catch(() => undefined);
     }

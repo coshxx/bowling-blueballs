@@ -21,6 +21,8 @@ import { EveningsController } from './evenings/evenings.controller';
 import { EveningsService } from './evenings/evenings.service';
 import { LanesController } from './evenings/lanes.controller';
 import { LanesService } from './evenings/lanes.service';
+import { EventsController } from './events/events.controller';
+import { EventsService } from './events/events.service';
 import { LocationsController } from './locations/locations.controller';
 import { LocationsService } from './locations/locations.service';
 import { PlayersController } from './players/players.controller';
@@ -50,11 +52,13 @@ const staticModules = config.webDist
     LocationsController,
     EveningsController,
     LanesController,
+    EventsController,
     VersionController,
   ],
   providers: [
     PrismaService,
     AccessService,
+    EventsService,
     AuthService,
     AvatarsService,
     AdminService,

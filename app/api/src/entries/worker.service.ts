@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { PrismaService } from '../common/prisma.service';
 import { config } from '../config';
+import { EventsService } from '../events/events.service';
 import { ParserClient } from './parser.client';
 
 const IDLE_POLL_MS = 30_000;
@@ -18,6 +19,7 @@ export class WorkerService implements OnApplicationBootstrap, OnApplicationShutd
   constructor(
     private readonly prisma: PrismaService,
     private readonly parser: ParserClient,
+    private readonly events: EventsService,
   ) {}
 
   async onApplicationBootstrap() {
@@ -65,7 +67,7 @@ export class WorkerService implements OnApplicationBootstrap, OnApplicationShutd
           continue;
         }
         // Wartend sind nur hochgeladene Fotos, importierte Einträge sind sofort freigegeben
-        await this.process(next.id, next.imageFile!, next.imageType!);
+        await this.process(next.id, next.groupId, next.imageFile!, next.imageType!);
       } catch (e) {
         this.logger.error(`Worker-Fehler: ${(e as Error).message}`);
         await this.sleep(RETRY_AFTER_ERROR_MS);
@@ -73,8 +75,9 @@ export class WorkerService implements OnApplicationBootstrap, OnApplicationShutd
     }
   }
 
-  private async process(id: number, imageFile: string, imageType: string) {
+  private async process(id: number, groupId: number, imageFile: string, imageType: string) {
     await this.prisma.entry.update({ where: { id }, data: { status: 'running' } });
+    this.events.changed(groupId, 'entry', id);
     this.logger.log(`Verarbeite Eintrag ${id} ...`);
     const started = Date.now();
     try {
@@ -92,6 +95,7 @@ export class WorkerService implements OnApplicationBootstrap, OnApplicationShutd
           processedAt: new Date(),
         },
       });
+      this.events.changed(groupId, 'entry', id);
       this.logger.log(`Eintrag ${id}: ${res.status} nach ${Math.round((Date.now() - started) / 1000)}s`);
     } catch (e) {
       if (this.stopped) {
@@ -103,6 +107,7 @@ export class WorkerService implements OnApplicationBootstrap, OnApplicationShutd
         where: { id },
         data: { status: 'failed', error: message, processedAt: new Date() },
       });
+      this.events.changed(groupId, 'entry', id);
       this.logger.warn(`Eintrag ${id} fehlgeschlagen: ${message}`);
     }
   }

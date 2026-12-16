@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
 import { useRouter } from 'vue-router';
-import { api } from '../api';
+import { api, NotFoundError } from '../api';
 import { frameError, frameSymbols, isComplete, normalizeAlias, parseFrame, runningScores } from '../bowling';
 import ScoreTable from '../components/ScoreTable.vue';
 import { formatDate } from '../format';
+import { useLive } from '../live';
 import { session } from '../session';
 import type { ApprovePlayer, Entry, FrameMark, Player, ResultPlayer } from '../types';
 
@@ -33,6 +34,8 @@ const isTeamGame = ref(false);
 const loadError = ref<string | null>(null);
 const busy = ref(false);
 const submitError = ref<string | null>(null);
+/** Jemand anderes hat den Eintrag geändert, während hier korrigiert wird */
+const outdated = ref<string | null>(null);
 
 const editable = computed(() => entry.value?.status === 'review' && entry.value.can.approve);
 
@@ -69,6 +72,7 @@ async function load() {
     isTeamGame.value = e.isTeamGame;
     rows.value = resultRows(e);
     loadError.value = null;
+    outdated.value = null;
   } catch (err) {
     loadError.value = (err as Error).message;
   }
@@ -187,7 +191,34 @@ async function unapprove() {
   }
 }
 
+/** Nie ungefragt neu laden, solange hier jemand korrigiert: Die Eingaben wären weg. Dann nur Bescheid geben. */
+async function refresh() {
+  const shown = entry.value;
+  if (!shown) return;
+  let latest: Entry;
+  try {
+    latest = await api.getEntry(props.id);
+  } catch (e) {
+    if (!(e instanceof NotFoundError)) throw e;
+    outdated.value = null;
+    entry.value = null;
+    loadError.value = 'Dieser Eintrag wurde inzwischen gelöscht.';
+    return;
+  }
+  if (busy.value || entry.value !== shown) return;
+  if (latest.status === shown.status && latest.processedAt === shown.processedAt) {
+    outdated.value = null;
+  } else if (!editable.value) {
+    await load();
+  } else if (latest.status === 'approved') {
+    outdated.value = `Inzwischen freigegeben${latest.approvedBy ? ` von ${latest.approvedBy}` : ''}.`;
+  } else {
+    outdated.value = 'Das Foto wurde inzwischen neu analysiert.';
+  }
+}
+
 void load();
+useLive((c) => c.type === 'entry' && c.id === props.id, refresh, () => busy.value);
 </script>
 
 <template>
@@ -240,6 +271,11 @@ void load();
           <li v-for="(p, i) in entry.problems" :key="i">{{ p }}</li>
         </ul>
       </div>
+
+      <p v-if="outdated" role="status" class="outdated msg-warn">
+        {{ outdated }} Deine Änderungen hier lassen sich nicht mehr speichern.
+        <button type="button" class="small" @click="load">Neu laden</button>
+      </p>
 
       <form @submit.prevent="approve">
         <label class="date">
@@ -346,7 +382,7 @@ void load();
 
         <div v-if="editable" class="actions">
           <button type="button" class="secondary outline" @click="addRow">{{ isTeamGame ? 'Team hinzufügen' : 'Spieler hinzufügen' }}</button>
-          <button type="submit" :aria-busy="busy" :disabled="!canSubmit || busy">Freigeben</button>
+          <button type="submit" :aria-busy="busy" :disabled="!canSubmit || busy || !!outdated">Freigeben</button>
         </div>
       </form>
     </template>
@@ -357,6 +393,20 @@ void load();
 </template>
 
 <style scoped>
+/* Bleibt beim Scrollen sichtbar, die Korrektur ist am Handy mehrere Bildschirme lang */
+.outdated {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 1rem;
+  padding: 0.75rem;
+  background: var(--pico-card-background-color, var(--pico-background-color));
+  border: 1px solid var(--status-review);
+  border-radius: var(--pico-border-radius);
+}
 .muted {
   color: var(--pico-muted-color);
 }

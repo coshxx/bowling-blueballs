@@ -18,6 +18,7 @@ import type {
 } from './types';
 
 export class UnauthorizedError extends Error {}
+export class NotFoundError extends Error {}
 
 /** Wird von der Session gesetzt: Bei 401 außerhalb von /auth zurück zum Login. */
 let onUnauthorized: () => void = () => {};
@@ -47,6 +48,7 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
       if (!path.startsWith('/auth/')) onUnauthorized();
       throw new UnauthorizedError(message);
     }
+    if (res.status === 404) throw new NotFoundError(message);
     throw new Error(message);
   }
   return res.status === 204 ? (undefined as T) : res.json();
